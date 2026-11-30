@@ -13,11 +13,13 @@
 ## 当前状态
 
 **端到端已跑通**：LangGraph 九节点主链路 + RAG 检索生成 + FastAPI 接口层 + Vue3 前端。
-**单测 139 passed；接口层 35 个接口全通（含新增的业务接口 24 个）；健康检查 7 个组件全 ok。**
+**单测 186 passed；接口 42 个；健康检查 8 个组件（新增「知识包」）；前端 `vue-tsc` 与 `vite build` 均通过。**
+**交付层（M1）已落地**：签名的知识包、版本三绑定、导入/回滚、安装审计、待重启生效，随设备交付可用。
 
 | 层 | 状态 | 位置 |
 | --- | --- | --- |
 | 状态契约 | ✅ | `backend/agents/state.py` |
+| 知识包交付（M1） | ✅ | `backend/packaging/`、`scripts/pack.py` |
 | 主图（9 节点 + 条件边） | ✅ | `backend/agents/graph.py`、`backend/agents/nodes/` |
 | 检索与生成（RAG） | ✅ | `backend/rag/`、`backend/tools/kb_tools.py` |
 | 跨源检索（MCP 工单） | ✅ | `backend/mcp_servers/ticket_server.py`、`backend/mcp_client.py` |
@@ -60,7 +62,7 @@
 | 限制 | 实测 | 影响 / 处置 |
 | --- | --- | --- |
 | **并发不提升吞吐** | n=1 → 8.5s、n=5 → 40s、n=20 → 190s，吞吐恒定 ≈0.11 req/s | 不能支撑 20 并发（NFR-02）。主因：CPU 上 Cross-Encoder 精排 ≈4.9s/问且串行。优化路径：外部查询与精排并行（省 ~4s）、GPU 部署、`rerank_max_candidates` 12→8 |
-| 检索层不做权限过滤 | `user_role` 已透传但未参与过滤 | 检索即可见全部语料；需先定义权限分级表（FR-11） |
+| 权限过滤按「分类/机型」，未接统一身份 | 角色来自 `X-User-Role` 请求头，没有登录态 | 生产需与 SSO/网关对接；采购审批的 `approve` 仍未做角色校验 |
 | 阈值标定样本偏小 | 精排 0.5 / 术语缺失比 0.40 / 引用归属 0.45 仅在 50 条上校准 | 真实语料规模变化后建议重标（改 `setting.py` 即可，不改代码） |
 | 工单检索是关键词重合 | 无语义召回，无词重合即返回空 | 需要时改向量召回 |
 | 图片知识侧不入库 | `kb_image` 表 0 行，抽图不写 caption | 图纸/参数表截图不能**被检索到**（但作为**提问图片**已完全可用） |
@@ -192,6 +194,29 @@ make clean                                 # 清理字节码与测试缓存
 
 ---
 
+## 知识包交付（M1，2026-11 追加）
+
+把"就地建库"升级为"有版本、有签名、可回滚的知识包"，用于随设备交付给客户。
+完整手册见 [`docs/M1_知识包交付手册.md`](docs/M1_知识包交付手册.md)。
+
+```bash
+# 打包机：生成密钥（一次） -> 打包并签名
+.venv/bin/python scripts/gen_keys.py
+.venv/bin/python scripts/pack.py --version 2026.11.1 --devices Etcher-A
+
+# 客户机：校验 -> 导入 -> 激活 -> 回滚
+.venv/bin/python scripts/verify_package.py dist/packages/pkg-xxxx.zip
+.venv/bin/python scripts/import_package.py dist/packages/pkg-xxxx.zip --activate
+.venv/bin/python scripts/rollback.py 2026.11.0
+
+# 验收（临时目录跑完整链路，不动真实数据）
+.venv/bin/python scripts/acceptance_m1.py
+```
+
+四条硬约束：**可复现构建**（同内容两次构建哈希一致）、**签名校验**（改一个字节即拒收）、
+**版本三绑定**（active 指针 ↔ 索引 manifest ↔ 设备指纹，不一致拒绝启动）、**5 分钟回滚**（实测秒级）。
+包内只带文档、不带索引；索引在客户侧构建，避免与 embedding 模型绑定失效。
+
 ## 目录结构
 
 ```
@@ -217,6 +242,23 @@ data/
 依赖方向（开发文档 6.1）：`routers → services → agents/tools/rag → config`，禁止反向 import。
 
 ---
+
+## 权限（FR-11，检索即鉴权）
+
+角色 → 可见范围配置在 [`backend/config/access.yaml`](backend/config/access.yaml)，改文件不用重启：
+
+```yaml
+default_role: engineer
+roles:
+  admin:    { unrestricted: true }
+  engineer: { categories: ["*"] }          # 默认角色，全量（保持既有行为）
+  operator: { categories: [设备维护, 标准] }
+  guest:    { categories: [标准] }
+```
+
+- 请求头 `X-User-Role` 决定角色；未带 → `default_role`；**未知角色按 guest（最受限）**处理；
+- 过滤发生在检索入口：`build_filters()` 把可见分类/机型合并进 `where`，工具层的宽松检索（`kb_search_expand`）也走同一入口，**不能绕过**；
+- 拒答时会附带一句"当前身份的可见范围"，避免用户误以为是知识库缺内容。
 
 ## 关键机制
 
