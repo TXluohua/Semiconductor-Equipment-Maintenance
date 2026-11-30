@@ -1,0 +1,160 @@
+/**
+ * 知识包交付接口（M1）。
+ *
+ * 契约依据：docs/M1_知识包交付手册.md §4，后端实现 backend/routers/packages.py。
+ * 与前端的其他接口一样：成功直接返回业务对象，失败是统一错误体 {code,message,detail,trace_id}。
+ *
+ * 为什么导入是"提交 job 再轮询"而不是等一个长请求：
+ * 客户机上要按包内文档重建索引，几百份文档是分钟级。同步请求会被网关/浏览器超时截断，
+ * 客户端拿不到结果、服务端却还在跑，最后既不知道成没成功，也没法重试。
+ */
+
+import { request } from '@/api/http'
+
+// --------------------------------------------------------------------------- //
+// 类型
+// --------------------------------------------------------------------------- //
+
+export interface PackageActive {
+  package_id: string
+  version: string
+  activated_at: string
+  operator: string
+  content_hash?: string
+}
+
+export interface PackageIndex {
+  n_chunks: number
+  provider: string
+  signature: string
+  documents: string[]
+}
+
+export interface PackageBinding {
+  ok: boolean
+  /** false 表示还没有 active.json，仍是手工建库的部署 */
+  managed: boolean
+  active?: PackageActive | null
+  index?: PackageIndex | null
+  error?: string
+  message?: string
+}
+
+export interface InstalledPackage {
+  package_id: string
+  version: string
+  document_count: number
+  applicable_devices: string[]
+  installed_at: string
+  chunks: number
+  has_index: boolean
+  active: boolean
+}
+
+export interface AuditRow {
+  at: string
+  action: string
+  package_id: string
+  version: string
+  previous_version?: string
+  operator: string
+  status: string
+  detail?: string
+}
+
+/** 待重启生效的激活请求（服务占用索引目录时产生） */
+export interface PendingActivation {
+  package_id: string
+  version: string
+  requested_at: string
+  operator: string
+  reason?: string
+}
+
+export interface PackageStatus {
+  package_strict: boolean
+  device_models: string[]
+  binding: PackageBinding
+  /** 有值时表示"已登记、重启后生效" */
+  pending?: PendingActivation | null
+  installed: InstalledPackage[]
+  audit: AuditRow[]
+}
+
+export interface PackageJob {
+  job_id: string
+  status: 'pending' | 'running' | 'succeeded' | 'failed'
+  progress: number
+  message: string
+  result: Record<string, unknown>
+  error: string
+  elapsed_s: number
+}
+
+export interface ImportOptions {
+  activate?: boolean
+  replace?: boolean
+  operator?: string
+}
+
+export interface ImportAccepted {
+  job_id: string
+  status: string
+}
+
+export interface RollbackResult {
+  active_package_id: string
+  active_version: string
+  previous_version: string
+  activated_at: string
+  unchanged?: boolean
+}
+
+// --------------------------------------------------------------------------- //
+// 接口
+// --------------------------------------------------------------------------- //
+
+/** 当前包状态：绑定自检 + 已安装版本 + 最近审计。 */
+export function getPackageStatus(): Promise<PackageStatus> {
+  return request<PackageStatus>('/admin/package', { timeoutMs: 15_000 })
+}
+
+/** 提交导入（校验签名与哈希在后台做）。 */
+export function startPackageImport(file: File, options: ImportOptions = {}): Promise<ImportAccepted> {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('activate', String(options.activate ?? true))
+  form.append('replace', String(options.replace ?? false))
+  form.append('operator', options.operator ?? '')
+  return request<ImportAccepted>('/admin/package/import', {
+    method: 'POST',
+    formData: form,
+    // 导入本身很快返回 job_id；索引构建在后台
+    timeoutMs: 60_000,
+  })
+}
+
+/** 查导入进度。 */
+export function getPackageJob(jobId: string): Promise<PackageJob> {
+  return request<PackageJob>(`/admin/package/jobs/${encodeURIComponent(jobId)}`, {
+    timeoutMs: 10_000,
+  })
+}
+
+/** 回滚到指定版本（版本号或包 ID）。 */
+export function rollbackPackage(version: string, operator = ''): Promise<RollbackResult> {
+  return request<RollbackResult>('/admin/package/rollback', {
+    method: 'POST',
+    json: { version, operator },
+    // 目录切换是秒级；但个别环境会等锁释放
+    timeoutMs: 60_000,
+  })
+}
+
+/** 安装/回滚审计（数据库优先，不可用时后端退回 JSONL）。 */
+export function listPackageHistory(limit = 20): Promise<AuditRow[]> {
+  return request<AuditRow[]>('/admin/package/history', {
+    query: { limit },
+    timeoutMs: 10_000,
+  })
+}

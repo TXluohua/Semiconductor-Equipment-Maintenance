@@ -38,6 +38,8 @@ export const COMPONENT_LABELS: Record<string, string> = {
   vlm: '图片模型',
   mcp: 'MCP 工单检索',
   graph: 'LangGraph 图',
+  database: '业务数据库',
+  package: '知识包',
 }
 
 /** 健康检查（接口文档 §4.1）。供前端启动自检，也是 R7「MCP 加载失败」降级状态的暴露点。 */
@@ -154,3 +156,62 @@ export interface ListChunksQuery {
 export function listChunks(query: ListChunksQuery = {}): Promise<ChunkListResponse> {
   return request<ChunkListResponse>('/admin/chunks', { query: { ...query } })
 }
+
+// --------------------------------------------------------------------------- //
+// 文档列表与删除  GET /api/admin/documents  DELETE /api/admin/documents/{id}
+// --------------------------------------------------------------------------- //
+
+export interface DocumentItem {
+  doc_id: number
+  doc_title: string
+  version: string
+  category: string
+  device_model: string
+  uploader: string
+  /** processing / ready / failed */
+  status: string
+  n_chunks: number
+  error: string
+  source_path: string
+  created_at: string
+  updated_at: string
+}
+
+export interface DocumentListResponse {
+  items: DocumentItem[]
+  total: number
+  limit: number
+  offset: number
+  trace_id: string
+}
+
+export interface DeleteDocumentResult {
+  doc_id: number
+  doc_title: string
+  version: string
+  removed_chunks: number
+  removed_file: boolean
+  trace_id: string
+}
+
+/** 已入库文档列表（倒序，支持关键字/状态过滤）。 */
+export function listDocuments(params: {
+  q?: string
+  status?: string
+  limit?: number
+  offset?: number
+} = {}): Promise<DocumentListResponse> {
+  return request<DocumentListResponse>('/admin/documents', {
+    query: params,
+    timeoutMs: 15_000,
+  })
+}
+
+/** 删除文档（切片 + 图片 + 上传文件 + 数据库行）。**仅 admin**。 */
+export function deleteDocument(docId: number): Promise<DeleteDocumentResult> {
+  return request<DeleteDocumentResult>(`/admin/documents/${docId}`, {
+    method: 'DELETE',
+    timeoutMs: 60_000,
+  })
+}
+

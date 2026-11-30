@@ -13,22 +13,27 @@
  */
 import { Refresh } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 
 import {
   COMPONENT_LABELS,
   DOC_ACCEPT,
   DOC_CATEGORIES,
+  deleteDocument,
   getJob,
   health,
   listChunks,
+  listDocuments,
   rebuildIndex,
   uploadDocument,
   type ChunkItem,
+  type DocumentItem,
   type HealthResponse,
   type JobStatusResponse,
 } from '@/api/admin'
+import PackagePanel from '@/components/admin/PackagePanel.vue'
 import {
+  formatTime,
   getUserId,
   getUserRole,
   humanizeError,
@@ -181,8 +186,13 @@ function startPolling(jobId: string): void {
       job.value = data
       if (data.status === 'succeeded' || data.status === 'failed') {
         stopPolling()
-        if (data.status === 'succeeded') ElMessage.success('任务完成')
-        else ElMessage.error(`任务失败：${data.message}`)
+        if (data.status === 'succeeded') {
+          ElMessage.success('任务完成')
+          // 入库/重建会改变文档与切片，列表跟着刷新一次
+          void refreshDocuments()
+        } else {
+          ElMessage.error(`任务失败：${data.message}`)
+        }
       }
     } catch (error) {
       // 任务不存在（404）或后端掉了：停止轮询，避免无限打请求
@@ -193,6 +203,83 @@ function startPolling(jobId: string): void {
 
   void tick()
   pollTimer = window.setInterval(() => void tick(), 1500)
+}
+
+// ------------------------------------------------------------------ 文档列表
+
+const documents = ref<DocumentItem[]>([])
+const docTotal = ref(0)
+const docLoading = ref(false)
+const docError = ref<ApiError | null>(null)
+const docLimit = 10
+const docOffset = ref(0)
+const docFilter = reactive({ q: '', status: '' })
+
+/** 删除是破坏性动作：后端只允许 admin（FR-11），前端同样先拦住 */
+const canDeleteDocs = computed(() => identity.role === 'admin')
+const deletingDocId = ref<number | null>(null)
+
+async function refreshDocuments(): Promise<void> {
+  docLoading.value = true
+  docError.value = null
+  try {
+    const data = await listDocuments({
+      q: docFilter.q.trim() || undefined,
+      status: docFilter.status || undefined,
+      limit: docLimit,
+      offset: docOffset.value,
+    })
+    documents.value = data.items
+    docTotal.value = data.total
+  } catch (error) {
+    documents.value = []
+    docTotal.value = 0
+    docError.value = isApiError(error) ? error : null
+  } finally {
+    docLoading.value = false
+  }
+}
+
+function onDocPage(target: number): void {
+  docOffset.value = (target - 1) * docLimit
+  void refreshDocuments()
+}
+
+function searchDocuments(): void {
+  docOffset.value = 0
+  void refreshDocuments()
+}
+
+async function removeDocument(row: DocumentItem): Promise<void> {
+  deletingDocId.value = row.doc_id
+  try {
+    const result = await deleteDocument(row.doc_id)
+    ElMessage.success(
+      `已删除《${result.doc_title}》${result.version}：清理 ${result.removed_chunks} 个切片` +
+        (result.removed_file ? '、上传文件' : ''),
+    )
+    await refreshDocuments()
+    await refreshHealth()
+  } catch (error) {
+    if (isApiError(error)) {
+      if (error.code === 'PERMISSION_DENIED') {
+        ElMessage.error('只有管理员可以删除文档：请先在上方「请求身份」切换为 admin')
+      } else {
+        ElMessage.error(`${error.code}：${humanizeError(error)}`)
+      }
+    } else {
+      ElMessage.error(humanizeError(error))
+    }
+  } finally {
+    deletingDocId.value = null
+  }
+}
+
+function docStatusTone(status: string): 'success' | 'warning' | 'danger' | 'info' {
+  if (status === 'ready') return 'success'
+  if (status === 'processing') return 'warning'
+  if (status === 'failed') return 'danger'
+  return 'info'
 }
 
 // ------------------------------------------------------------------ 切片查询
@@ -236,7 +323,10 @@ function onChunkPage(target: number): void {
   void searchChunks()
 }
 
-onMounted(() => void refreshHealth())
+onMounted(() => {
+  void refreshHealth()
+  void refreshDocuments()
+})
 // 关键：离开页面必须停掉轮询，否则会一直打后端
 onBeforeUnmount(stopPolling)
 </script>
@@ -399,6 +489,95 @@ onBeforeUnmount(stopPolling)
         </div>
       </section>
 
+      <!-- ---------------------------------------------------------- 文档列表 -->
+      <section class="panel">
+        <div class="panel__head">
+          <div class="panel__head-text">
+            <h2 class="panel__title">文档列表</h2>
+            <p class="panel__desc">
+              已入库文档与状态。删除会同时清理向量切片、抽出图片与上传文件，**仅 admin 可操作**
+            </p>
+          </div>
+          <el-button size="small" :icon="Refresh" :loading="docLoading" @click="refreshDocuments">
+            刷新
+          </el-button>
+        </div>
+
+        <div class="panel__body">
+          <div class="row">
+            <el-input
+              v-model="docFilter.q"
+              placeholder="标题 / 分类 / 版本"
+              clearable
+              style="max-width: 260px"
+              @keyup.enter="searchDocuments"
+            />
+            <el-select v-model="docFilter.status" placeholder="全部状态" clearable style="width: 140px">
+              <el-option label="ready" value="ready" />
+              <el-option label="processing" value="processing" />
+              <el-option label="failed" value="failed" />
+            </el-select>
+            <el-button size="small" type="primary" @click="searchDocuments">查询</el-button>
+            <span v-if="!canDeleteDocs" class="note-inline">
+              当前身份 {{ identity.role }}：可查看，切换为 admin 才能删除
+            </span>
+          </div>
+
+          <div v-if="docError" class="note note--error">
+            <p class="note__title">文档列表加载失败：{{ docError.code }}</p>
+            <p class="note__text">{{ humanizeError(docError) }}</p>
+          </div>
+
+          <el-table v-loading="docLoading" :data="documents" size="small" empty-text="还没有上传过文档">
+            <el-table-column prop="doc_title" label="标题" min-width="200" show-overflow-tooltip />
+            <el-table-column prop="version" label="版本" width="90" />
+            <el-table-column prop="category" label="分类" width="100" />
+            <el-table-column prop="device_model" label="机型" width="100" />
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="docStatusTone(row.status)">{{ row.status }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="n_chunks" label="切片" width="70" align="right" />
+            <el-table-column label="上传时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="110">
+              <template #default="{ row }">
+                <el-popconfirm
+                  :title="`删除《${row.doc_title}》${row.version}？切片与上传文件会一起清掉，不可撤销。`"
+                  confirm-button-text="删除"
+                  cancel-button-text="取消"
+                  @confirm="removeDocument(row)"
+                >
+                  <template #reference>
+                    <el-button
+                      size="small"
+                      text
+                      type="danger"
+                      :disabled="!canDeleteDocs"
+                      :loading="deletingDocId === row.doc_id"
+                    >
+                      删除
+                    </el-button>
+                  </template>
+                </el-popconfirm>
+              </template>
+            </el-table-column>
+          </el-table>
+
+          <el-pagination
+            v-if="docTotal > docLimit"
+            class="pager"
+            layout="total, prev, pager, next"
+            :total="docTotal"
+            :page-size="docLimit"
+            :current-page="Math.floor(docOffset / docLimit) + 1"
+            @current-change="onDocPage"
+          />
+        </div>
+      </section>
+
       <!-- ---------------------------------------------------------- 索引重建 -->
       <section class="panel">
         <div class="panel__head">
@@ -421,6 +600,9 @@ onBeforeUnmount(stopPolling)
           </div>
         </div>
       </section>
+
+      <!-- ---------------------------------------------------------- 知识包交付 -->
+      <PackagePanel />
 
       <!-- ---------------------------------------------------------- 任务进度 -->
       <section v-if="job" class="panel">
@@ -853,5 +1035,15 @@ onBeforeUnmount(stopPolling)
 .chunks__pager {
   justify-content: flex-end;
   margin-top: var(--sp-3);
+}
+
+.note-inline {
+  font-size: var(--fs-xs);
+  color: var(--ink-500);
+}
+
+.pager {
+  margin-top: var(--sp-3);
+  justify-content: flex-end;
 }
 </style>
