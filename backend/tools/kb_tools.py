@@ -125,7 +125,8 @@ async def kb_search_expand(query: str, relax: bool = True) -> list[Evidence]:
 
     settings = get_settings()
     retriever = await get_retriever()
-    filters = None if relax else build_filters()
+    # relax 只放宽「型号/分类」，**权限范围不能放宽**（否则兜底检索会绕过 FR-11）
+    filters = build_filters()
     candidates = await retriever.retrieve(
         [query], filters=filters, top_k=settings.retrieve_top_k * 2
     )

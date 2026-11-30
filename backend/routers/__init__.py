@@ -204,6 +204,8 @@ _KB_SERVICE_API = (
     "rebuild_index",
     "get_job",
     "list_chunks",
+    "list_documents",
+    "delete_document",
 )
 
 
@@ -269,6 +271,22 @@ def get_training_service() -> Any:
 
     return _load_service("training_service", "考核认证服务", _TRAINING_SERVICE_API)
 
+#: 知识包交付（backend/services/package_service.py，2026-11 追加）
+_PACKAGE_SERVICE_API = (
+    "status",
+    "install",
+    "rollback",
+    "history",
+    "start_install",
+    "get_job",
+)
+
+
+def get_package_service() -> Any:
+    """知识包交付服务（backend/services/package_service.py）。"""
+
+    return _load_service("package_service", "知识包交付服务", _PACKAGE_SERVICE_API)
+
 
 # --------------------------------------------------------------------------- #
 # 路由聚合
@@ -285,10 +303,11 @@ def register_routers() -> APIRouter:
     因此这里整体放在固定路径路由之后挂载即可。
     """
 
-    from . import admin, chat, parts, plans, training
+    from . import admin, chat, packages, parts, plans, training
 
     api_router.include_router(chat.router)
     api_router.include_router(admin.router)
+    api_router.include_router(packages.router)
     api_router.include_router(plans.router)
     api_router.include_router(parts.router)
     api_router.include_router(training.router)
@@ -302,6 +321,7 @@ __all__ = [
     "api_router",
     "get_chat_service",
     "get_kb_service",
+    "get_package_service",
     "get_parts_service",
     "get_plan_service",
     "get_trace_id",

@@ -697,8 +697,12 @@ class VectorStore:
         embedder: Embedder,
         backend: _SimpleBackend | _ChromaBackend,
         strict_signature: bool = True,
+        manifest_extra: dict[str, Any] | None = None,
     ) -> None:
         self.root = root
+        #: 写进索引清单的附加字段（知识包的 package_id / version 等）。
+        #: 由 backend/packaging 传入，用于「包版本 ↔ 索引版本」绑定校验。
+        self.manifest_extra: dict[str, Any] = dict(manifest_extra or {})
         self.embedder = embedder
         self.backend = backend
         #: 是否校验「索引签名 vs 当前 embedding 实例」。重建场景必须关掉 ——
@@ -743,7 +747,9 @@ class VectorStore:
             return {}
 
     def _write_manifest(self) -> None:
-        payload = {
+        # 包相关字段放在前面，核心字段（provider/signature/...）在后，避免被覆盖
+        payload = {**self.manifest_extra}
+        payload.update({
             "provider": self.embedder.name,
             "model": self.embedder.model,
             "signature": self.embedder.signature,
@@ -752,7 +758,7 @@ class VectorStore:
             "n_chunks": self.backend.count(),
             "documents": sorted({c.doc_title for c in self.backend.chunks()}),
             "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        }
+        })
         (self.root / MANIFEST_NAME).write_text(
             json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
         )
@@ -939,6 +945,33 @@ async def rebuild_store() -> VectorStore:
         return store
 
 
+async def create_store_at(
+    root: str | Path,
+    *,
+    settings: Settings | None = None,
+    manifest_extra: dict[str, Any] | None = None,
+) -> VectorStore:
+    """在指定目录创建（并返回）一个向量库实例，不占用进程内单例。
+
+    用途：知识包导入时在独立目录（如 `versions/<id>/index`）建索引，
+    不影响当前生效的索引。**不要把返回的实例缓存到 `_store`**。
+    """
+
+    settings = settings or get_settings()
+    root_path = Path(root)
+    root_path.mkdir(parents=True, exist_ok=True)
+    embedder = await create_embedder(settings)
+    backend = _build_backend(root_path, settings)
+    store = VectorStore(
+        root=root_path,
+        embedder=embedder,
+        backend=backend,
+        manifest_extra=manifest_extra,
+    )
+    await store.ensure_ready()
+    return store
+
+
 def reset_store() -> None:
     """清空单例（测试用；不影响磁盘索引）。"""
 
@@ -960,6 +993,7 @@ __all__ = [
     "SentenceTransformerEmbedder",
     "VectorStore",
     "create_embedder",
+    "create_store_at",
     "get_store",
     "rebuild_store",
     "reset_store",

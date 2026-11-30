@@ -55,6 +55,39 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         # 不阻止启动：健康检查会如实报 degraded（对齐开发文档 R7 的降级原则）
         logger.warning("服务以降级状态启动，详见 GET %s/health", settings.api_prefix)
 
+    # 待生效的知识包切换：导入/回滚时若索引目录被占用，会登记 pending.json，
+    # 这里在绑定自检之前完成切换，保证"重启即生效"而不是让用户手动再点一次。
+    try:
+        from .packaging import apply_pending_activation
+
+        applied = apply_pending_activation(settings)
+        if applied:
+            logger.info("已应用待生效的知识包切换：%s", applied.get("active_version"))
+    except Exception:  # noqa: BLE001 - 启动流程不因残留请求失败
+        logger.exception("应用待生效知识包切换失败")
+
+    # 知识包版本三绑定自检：托管部署下，索引必须与已激活的包一致。
+    # 未安装任何包（没有 active.json）时跳过，开发期仍可手搓索引。
+    try:
+        from .packaging import verify_binding
+
+        binding = verify_binding(settings)
+        if binding.get("managed"):
+            active = binding.get("active") or {}
+            logger.info(
+                "知识包绑定正常：%s（%s），索引 %s 个切片",
+                active.get("version"),
+                active.get("package_id"),
+                (binding.get("index") or {}).get("n_chunks", 0),
+            )
+    except Exception as exc:  # noqa: BLE001 - 统一转成启动期错误
+        code = getattr(exc, "code", "PACKAGE_BINDING_ERROR")
+        message = getattr(exc, "message", str(exc))
+        if settings.package_strict:
+            # 严格模式：宁可不启动，也不要拿错版本的索引回答客户
+            raise RuntimeError(f"[{code}] {message}") from exc
+        logger.warning("[%s] %s（package_strict=false，继续启动）", code, message)
+
     try:
         yield
     finally:

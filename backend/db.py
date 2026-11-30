@@ -25,7 +25,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Float, Integer, String, Text, select, text
+from sqlalchemy import event, Boolean, DateTime, Float, Integer, String, Text, select, text
 from sqlalchemy.dialects import mysql, sqlite
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -194,6 +194,27 @@ _available = False
 _detail = "未初始化"
 
 
+def _configure_sqlite(engine: AsyncEngine) -> None:
+    """SQLite 连接级 PRAGMA。
+
+    为什么需要这两条：
+    1. `temp_store=MEMORY`：排序/去重临时表默认可能落到 TMPDIR 文件；
+       在 Windows 上 TMP 目录被安全软件扫描时，SQLite 会偶发
+       `unable to open database file`（本项目实测：分页 ORDER BY 时随机失败）。
+       改成内存临时表后不再依赖临时目录，这类偶发错误消失。
+    2. `busy_timeout`：并发写入时等锁而不是立刻报 `database is locked`。
+    """
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _set_pragmas(dbapi_connection, _record) -> None:  # pragma: no cover - 连接级回调
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA temp_store = MEMORY")
+            cursor.execute("PRAGMA busy_timeout = 5000")
+        finally:
+            cursor.close()
+
+
 def get_engine() -> AsyncEngine:
     """取（必要时创建）异步引擎。"""
 
@@ -208,6 +229,8 @@ def get_engine() -> AsyncEngine:
         else:
             kwargs["pool_pre_ping"] = True
         _engine = create_async_engine(url, **kwargs)
+        if url.startswith("sqlite"):
+            _configure_sqlite(_engine)
         logger.info("数据库引擎已创建：%s", url.split("@")[-1] if "@" in url else url)
     return _engine
 
@@ -388,6 +411,28 @@ class Certification(Base):
     status: Mapped[str] = mapped_column(String(16), default="valid", index=True)
     note: Mapped[str] = mapped_column(LongText, default="")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_utcnow)
+
+
+class PackageInstall(Base):
+    """知识包安装/回滚审计（FR：交付层可追责）。
+
+    一条记录对应一次动作：谁、在什么时候、把哪个包（哪个版本）装上去/切回来。
+    与 `audit.jsonl` 的区别：这里可查询、可按版本聚合；JSONL 是数据库不可用时的兜底。
+    """
+
+    __tablename__ = "package_install"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    package_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    version: Mapped[str] = mapped_column(String(64), default="", index=True)
+    #: install / activate / rollback
+    action: Mapped[str] = mapped_column(String(16), default="install", index=True)
+    operator: Mapped[str] = mapped_column(String(64), default="")
+    #: ok / failed
+    status: Mapped[str] = mapped_column(String(16), default="ok", index=True)
+    previous_version: Mapped[str] = mapped_column(String(64), default="")
+    detail: Mapped[str] = mapped_column(LongText, default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_utcnow, index=True)
 
 
 async def init_db() -> tuple[bool, str]:

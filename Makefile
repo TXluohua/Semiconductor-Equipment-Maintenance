@@ -7,7 +7,7 @@ Q     ?= 刻蚀机真空度异常怎么排查？
 HOST  ?= 127.0.0.1
 PORT  ?= 8000
 
-.PHONY: venv install install-web test ask ask-stream ingest dev dev-web clean
+.PHONY: venv install install-web test ask ask-stream ingest dev dev-web clean keys pack verify import-pkg rollback accept-m1
 
 ## venv: 创建虚拟环境
 venv:
@@ -50,3 +50,27 @@ ask-stream:
 clean:
 	find . -name __pycache__ -type d -not -path "./$(VENV)/*" -exec rm -rf {} +
 	rm -rf .pytest_cache
+
+## keys: 生成知识包签名密钥（打包机执行一次）
+keys:
+	$(PY) scripts/gen_keys.py
+
+## pack: 打包并签名，例如 make pack VERSION=2026.11.1
+pack:
+	$(PY) scripts/pack.py --version $(VERSION)
+
+## verify: 校验知识包，例如 make verify PKG=dist/packages/pkg-xxx.zip
+verify:
+	$(PY) scripts/verify_package.py $(PKG)
+
+## import-pkg: 导入并激活知识包
+import-pkg:
+	$(PY) scripts/import_package.py $(PKG) --activate
+
+## rollback: 回滚到指定版本（版本号或包 ID）
+rollback:
+	$(PY) scripts/rollback.py $(VERSION)
+
+## accept-m1: 知识包交付链路验收（M1）
+accept-m1:
+	$(PY) scripts/acceptance_m1.py

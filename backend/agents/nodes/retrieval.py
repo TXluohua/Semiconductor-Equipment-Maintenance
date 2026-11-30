@@ -27,6 +27,7 @@ from typing import Any
 from ...setting import get_settings
 from ...tools import needs_external_lookup
 from ...tools.kb_tools import expand_queries, get_retriever
+from ...rag.retriever import build_filters
 from ..state import AgentState, Evidence
 from . import NodeName, register_node
 
@@ -201,11 +202,12 @@ async def retrieve(state: AgentState) -> dict[str, Any]:
     settings = get_settings()
     queries = state.get("queries") or [state.get("question") or ""]
 
-    filters: dict[str, Any] = {}
-    if state.get("device_model"):
-        filters["device_model"] = {"$in": [state["device_model"], "通用"]}
-    if state.get("category"):
-        filters["category"] = {"$eq": state["category"]}
+    # 统一走 build_filters：它会把角色可见范围（FR-11）合并进来。
+    # 不要在这里手搓 where，否则新增的过滤条件只覆盖主链路、漏掉工具层。
+    filters = build_filters(
+        device_model=state.get("device_model"),
+        category=state.get("category"),
+    )
 
     retriever = await get_retriever()
     candidates = await retriever.retrieve(

@@ -28,6 +28,7 @@ from typing import Any, Sequence
 
 from ..agents.state import Citation, Evidence
 from ..setting import Settings, get_settings
+from .access import apply_access
 from .ingest import Chunk, estimate_tokens
 from .store import SearchHit, VectorStore, configure_hf_env, get_store, resolve_model_ref
 
@@ -199,12 +200,12 @@ def build_filters(
     *,
     device_model: str | None = None,
     category: str | None = None,
-    user_role: str = "engineer",
+    user_role: str = "",
 ) -> dict[str, Any]:
     """构造检索过滤条件（开发文档 4.3 retrieve：元数据过滤）。
 
-    「检索即鉴权」落在这一层：目前角色只做透传记录，等权限分级表（FR-11）
-    落地后在此扩展，不需要改上层节点。
+    「检索即鉴权」（FR-11）落在这一层：按 `user_role` 把可见分类/机型合并进 where，
+    上层节点与工具层不需要各自实现一遍。
     """
 
     where: dict[str, Any] = {}
@@ -212,7 +213,8 @@ def build_filters(
         where["device_model"] = {"$in": [device_model, "通用"]}
     if category:
         where["category"] = {"$eq": category}
-    return where
+    # 检索即鉴权（FR-11）：把角色可见范围合并进来，只能收紧、不能放宽
+    return apply_access(where, user_role)
 
 
 def _match_filters(chunk: Chunk, where: dict[str, Any] | None) -> bool:

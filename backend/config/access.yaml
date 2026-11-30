@@ -1,0 +1,40 @@
+# 角色 → 可见范围（FR-11「检索即鉴权」）
+#
+# 语义：过滤发生在**检索入口**（retriever.build_filters / 检索节点），
+# 不是拿到答案后再遮挡——后者模型已经看过内容了，遮不遮都算泄露。
+#
+# 字段说明
+#   unrestricted: true   不限制（等同于 categories: ["*"] 且不限制机型）
+#   categories           可见文档分类（对应切片元数据的 category）
+#                        "*" 表示全部分类
+#   device_models        可见设备型号（如 Etcher-A）；留空表示不限机型
+#                        「通用」文档始终对所有角色可见
+#
+# 修改本文件不需要重启：access.load_config 带 mtime 缓存。
+#
+# 注意：请求头 X-User-Role 未携带时使用 default_role；
+#       携带了未知角色时按 guest（最受限）处理，并记 warning。
+
+default_role: engineer
+
+roles:
+  # 管理员：不受限（调试/运维）
+  admin:
+    unrestricted: true
+
+  # 工程师：当前默认角色，全部分类、不限机型
+  # 之所以保持"不受限"，是为了让既有部署与测试的行为不变；
+  # 真正要收紧时，把 categories 改成具体清单即可。
+  engineer:
+    categories: ["*"]
+
+  # 运行/操作岗：只看设备维护与安全标准，不看工艺规范
+  operator:
+    categories:
+      - 设备维护
+      - 标准
+
+  # 访客：只能看安全标准
+  guest:
+    categories:
+      - 标准

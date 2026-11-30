@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 from typing import Any, Sequence
 
+from ...rag.access import access_hint
 from ...rag.citation import (
     authority_score,
     enforce_citations,
@@ -386,7 +387,14 @@ async def verify(state: AgentState) -> dict[str, Any]:
     if decision.reject:
         # 拒答：清空引用、改写答案，绝不给出无依据的操作步骤
         out["citations"] = []
-        out["answer"] = build_not_covered_answer(decision)
+        refused = build_not_covered_answer(decision)
+        # 角色可见范围受限时补一句「为什么查不到」：否则用户会以为是知识库缺内容，
+        # 反复换问法也没用（FR-11 的用户侧表达）。
+        hint = access_hint(str(state.get("user_role") or ""))
+        if hint:
+            refused = f"{refused}\n\n{hint}"
+            notes.append("当前身份的可见范围有限，已按权限过滤检索范围")
+        out["answer"] = refused
     else:
         out["citations"] = citations
 

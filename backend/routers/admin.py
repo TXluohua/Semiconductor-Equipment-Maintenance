@@ -20,10 +20,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Header, Query, UploadFile, status
 
 from ..schemas import (
     ChunkListResponse,
+    DocumentListResponse,
     DocumentUploadResponse,
     FrequentQuestionListResponse,
     IndexRebuildRequest,
@@ -146,3 +147,48 @@ async def top_questions(
     return FrequentQuestionListResponse(
         items=items, total=len(items), limit=limit, trace_id=trace_id
     )
+
+@router.get(
+    "/admin/documents",
+    response_model=DocumentListResponse,
+    summary="文档列表",
+)
+async def list_documents(
+    q: str | None = Query(default=None, description="标题/分类/版本模糊搜索"),
+    status_filter: str | None = Query(default=None, alias="status", description="processing / ready / failed"),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    service: Any = Depends(get_kb_service),
+    trace_id: str = Depends(get_trace_id),
+) -> DocumentListResponse:
+    """已入库文档列表（按上传时间倒序）。**只读**，任何角色都能看。"""
+
+    items, total = await service.list_documents(
+        q=q, status=status_filter, limit=limit, offset=offset, trace_id=trace_id
+    )
+    return DocumentListResponse(
+        items=items, total=total, limit=limit, offset=offset, trace_id=trace_id
+    )
+
+
+@router.delete(
+    "/admin/documents/{doc_id}",
+    summary="删除文档（仅 admin）",
+)
+async def delete_document(
+    doc_id: int,
+    purge_chunks: bool = Query(default=True, description="是否同时删除向量切片"),
+    user_role: str = Header(default="engineer", alias="X-User-Role"),
+    service: Any = Depends(get_kb_service),
+    trace_id: str = Depends(get_trace_id),
+) -> dict[str, Any]:
+    """删除一份文档：切片、抽图、上传文件、数据库行一起清掉。
+
+    破坏性且不可撤销，因此**只允许 admin**（FR-11）。
+    工程师身份调用会得到 403 PERMISSION_DENIED。
+    """
+
+    return await service.delete_document(
+        doc_id, user_role=user_role, purge_chunks=purge_chunks, trace_id=trace_id
+    )
+

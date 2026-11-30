@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
 
 from .. import db
@@ -471,3 +471,147 @@ __all__ = [
     "rebuild_index",
     "save_image_upload",
 ]
+
+# --------------------------------------------------------------------------- #
+# 文档列表与删除（管理页运维动作）
+# --------------------------------------------------------------------------- #
+
+
+def _document_dict(row: db.KbDocument) -> dict[str, Any]:
+    return {
+        "doc_id": row.id,
+        "doc_title": row.doc_title,
+        "version": row.version,
+        "category": row.category,
+        "device_model": row.device_model,
+        "uploader": row.uploader,
+        "status": row.status,
+        "n_chunks": row.n_chunks,
+        "error": row.error or "",
+        "source_path": row.source_path,
+        "created_at": row.created_at.isoformat() if row.created_at else "",
+        "updated_at": row.updated_at.isoformat() if row.updated_at else "",
+    }
+
+
+async def list_documents(
+    *,
+    q: str | None = None,
+    status: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+    trace_id: str = "",
+) -> tuple[list[dict[str, Any]], int]:
+    """文档列表（按上传时间倒序）。只读操作，任何角色都能看。"""
+
+    _require_db()
+    limit = max(1, min(int(limit), 100))
+    offset = max(0, int(offset))
+    async with db.session_scope() as session:
+        stmt = select(db.KbDocument)
+        if q:
+            keyword = f"%{q.strip()}%"
+            stmt = stmt.where(
+                db.KbDocument.doc_title.like(keyword)
+                | db.KbDocument.category.like(keyword)
+                | db.KbDocument.version.like(keyword)
+            )
+        if status:
+            stmt = stmt.where(db.KbDocument.status == status)
+        total = int(
+            (await session.execute(select(func.count()).select_from(stmt.subquery()))).scalar()
+            or 0
+        )
+        rows = (
+            await session.execute(
+                stmt.order_by(db.KbDocument.id.desc()).limit(limit).offset(offset)
+            )
+        ).scalars().all()
+        return [_document_dict(row) for row in rows], total
+
+
+async def delete_document(
+    doc_id: int,
+    *,
+    user_role: str,
+    purge_chunks: bool = True,
+    trace_id: str = "",
+) -> dict[str, Any]:
+    """删除一个文档：向量切片 + 抽出的图片 + 上传文件 + 数据库行。
+
+    权限：**只有 admin 能删**（FR-11）。删除是破坏性动作且不可撤销，
+    这里不接受"工程师顺手清一下"——误删一份手册，整条引用链都会断。
+
+    切片是按 `doc_title + version` 找的：切片的 `doc_id` 是内容哈希
+    （`make_doc_id`），和数据库自增 id 不是一回事，不能直接拿来当主键用。
+    """
+
+    _require_db()
+    if (user_role or "").strip().lower() != "admin":
+        raise ServiceError(
+            403,
+            "PERMISSION_DENIED",
+            "只有管理员（X-User-Role: admin）可以删除文档",
+            {"required_role": "admin", "current_role": user_role or ""},
+        )
+
+    async with db.session_scope() as session:
+        row = await session.get(db.KbDocument, int(doc_id))
+        if row is None:
+            raise ServiceError(404, "DOCUMENT_NOT_FOUND", f"文档不存在：{doc_id}")
+        snapshot = _document_dict(row)
+        title, version = row.doc_title, row.version
+        source_path = row.source_path
+        # 文档内图片（视觉侧）一并清理
+        images = (
+            await session.execute(select(db.KbImage).where(db.KbImage.doc_id == int(doc_id)))
+        ).scalars().all()
+        for image in images:
+            await session.delete(image)
+        await session.delete(row)
+
+    removed_chunks = 0
+    if purge_chunks:
+        try:
+            store = await get_store()
+            targets = {
+                chunk.doc_id
+                for chunk in await store.all_chunks()
+                if chunk.doc_title == title and chunk.version == version
+            }
+            for doc_hash in targets:
+                removed_chunks += await store.delete_document(doc_hash)
+        except Exception as exc:  # noqa: BLE001 - 索引侧失败不回滚数据库删除，但要记录
+            logger.warning("删除文档时清理切片失败 doc_id=%s：%s", doc_id, exc)
+
+    removed_file = False
+    if source_path:
+        try:
+            settings = get_settings()
+            path = Path(source_path).resolve()
+            uploads = Path(settings.upload_dir).resolve()
+            # 只删 uploads 目录下的文件：防止历史数据里出现任意路径导致误删
+            if path.is_file() and uploads in path.parents:
+                path.unlink()
+                removed_file = True
+        except OSError as exc:  # pragma: no cover
+            logger.warning("删除上传文件失败 %s：%s", source_path, exc)
+
+    _invalidate_dependent_caches()
+    logger.info(
+        "已删除文档 doc_id=%s《%s》%s，切片 %d，文件 %s",
+        doc_id,
+        title,
+        version,
+        removed_chunks,
+        "已删" if removed_file else "保留",
+    )
+    return {
+        "doc_id": doc_id,
+        "doc_title": snapshot["doc_title"],
+        "version": snapshot["version"],
+        "removed_chunks": removed_chunks,
+        "removed_file": removed_file,
+        "trace_id": trace_id,
+    }
+

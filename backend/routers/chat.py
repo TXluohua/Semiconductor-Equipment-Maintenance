@@ -96,6 +96,27 @@ async def health(verbose: bool = Query(default=False, description="返回组件�
         "detail": settings.vlm_model if settings.dashscope_api_key else "DASHSCOPE_API_KEY 未配置",
     }
 
+    # ---- 知识包交付（M1）：三绑定是否成立 ----
+    try:
+        from ..packaging import pending_activation, verify_binding
+
+        binding = verify_binding(settings)
+        pending = pending_activation(settings)
+        if not binding.get("managed"):
+            detail = "未启用交付层（手工建库模式）"
+        elif binding.get("ok"):
+            active = binding.get("active") or {}
+            detail = f"{active.get('version')}（{active.get('package_id')}）"
+        else:  # pragma: no cover - verify_binding 失败会抛异常，这里兜底
+            detail = "绑定状态未知"
+        if pending:
+            detail += f" · 待重启生效：{pending.get('version')}"
+        components["package"] = {"ok": True, "detail": detail}
+    except Exception as exc:  # noqa: BLE001 - 绑定异常要能在健康检查里看到
+        code = getattr(exc, "code", "PACKAGE_BINDING_ERROR")
+        message = getattr(exc, "message", str(exc))
+        components["package"] = {"ok": False, "detail": f"[{code}] {message}"}
+
     # ---- 业务数据库 ----
     try:
         from .. import db

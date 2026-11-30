@@ -31,6 +31,7 @@ from sqlalchemy import func, select
 from .. import db
 from ..agents.agent_factory import astream
 from ..agents.state import Citation
+from ..rag.access import reset_current_role, set_current_role
 from ..memory import session_registry
 from ..schemas import (
     ChatRequest,
@@ -183,6 +184,9 @@ async def stream_answer(
     image_sent = False
     client_gone = False
 
+    # 检索即鉴权（FR-11）：把本次请求的角色放进 ContextVar，
+    # 检索节点与工具层（kb_search / kb_search_expand）都从这里读，避免逐层传参漏掉。
+    role_token = set_current_role(user_role)
     try:
         async for chunk in astream(
             payload.question,
@@ -232,6 +236,8 @@ async def stream_answer(
             ErrorEvent(code="INTERNAL_ERROR", message=mask_secrets(str(exc))[:300]).model_dump(),
         )
         return
+    finally:
+        reset_current_role(role_token)
 
     # ---- 定稿输出 ----
     if not client_gone:

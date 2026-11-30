@@ -1,0 +1,91 @@
+"""知识包交付路由（GET 状态 / 导入 / 回滚 / 审计）。
+
+与 admin 路由分开的原因：`admin` 管的是「知识库内容」（上传文档、重建索引），
+这里管的是「交付物」（一个签名的包）。两者权限与操作节奏都不同：
+内容入库是编辑动作，包导入是运维动作（通常由客户 IT 执行）。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
+from pydantic import BaseModel, Field
+
+from . import ApiError, get_package_service, get_trace_id
+
+router = APIRouter(tags=["知识包"])
+
+
+class RollbackRequest(BaseModel):
+    """回滚请求。"""
+
+    version: str = Field(
+        min_length=1,
+        description="目标版本：包 ID（pkg-xxxx）或版本号（如 2026.11.1）",
+    )
+    operator: str = Field(default="", description="操作人（审计用）")
+
+
+@router.get("/admin/package", summary="当前知识包状态")
+async def package_status_endpoint(
+    service: Any = Depends(get_package_service),
+    trace_id: str = Depends(get_trace_id),
+) -> dict[str, Any]:
+    """返回：是否托管、当前激活版本、三绑定是否成立、已安装版本列表、最近审计。"""
+
+    return await service.status(trace_id=trace_id)
+
+
+@router.post(
+    "/admin/package/import",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="导入知识包（异步）",
+)
+async def import_package_endpoint(
+    file: UploadFile = File(..., description="知识包 zip（含 manifest.json 与 signature.sig）"),
+    activate: bool = Form(default=True, description="导入后是否立即生效"),
+    replace: bool = Form(default=False, description="同包已存在时是否覆盖"),
+    operator: str = Form(default="", description="操作人（审计用）"),
+    service: Any = Depends(get_package_service),
+    trace_id: str = Depends(get_trace_id),
+) -> dict[str, str]:
+    """校验签名与哈希后异步入库；立即返回 job_id，用 GET /api/admin/package/jobs/{id} 查进度。"""
+
+    if not str(getattr(file, "filename", "")).lower().endswith(".zip"):
+        raise ApiError(415, "UNSUPPORTED_PACKAGE_TYPE", "知识包必须是 .zip 文件")
+    job_id = await service.start_install(
+        file, activate=activate, replace=replace, operator=operator, trace_id=trace_id
+    )
+    return {"job_id": job_id, "status": "pending"}
+
+
+@router.get("/admin/package/jobs/{job_id}", summary="导入任务进度")
+async def package_job_endpoint(
+    job_id: str,
+    service: Any = Depends(get_package_service),
+) -> dict[str, Any]:
+    job = await service.get_job(job_id)
+    if job is None:
+        raise ApiError(404, "JOB_NOT_FOUND", f"任务不存在：{job_id}")
+    return job
+
+
+@router.post("/admin/package/rollback", summary="回滚到指定版本")
+async def rollback_endpoint(
+    payload: RollbackRequest,
+    service: Any = Depends(get_package_service),
+    trace_id: str = Depends(get_trace_id),
+) -> dict[str, Any]:
+    """切回历史版本；底层是索引目录切换，秒级完成（服务运行时可能需重启）。"""
+
+    return await service.rollback(payload.version, operator=payload.operator, trace_id=trace_id)
+
+
+@router.get("/admin/package/history", summary="安装与回滚审计")
+async def history_endpoint(
+    limit: int = Query(default=50, ge=1, le=200),
+    service: Any = Depends(get_package_service),
+    trace_id: str = Depends(get_trace_id),
+) -> list[dict[str, Any]]:
+    return await service.history(limit=limit, trace_id=trace_id)

@@ -244,6 +244,32 @@ class DocumentUploadResponse(BaseModel):
     trace_id: str
 
 
+class DocumentItem(BaseModel):
+    """知识库文档（管理页列表用）。"""
+
+    doc_id: int
+    doc_title: str
+    version: str = ""
+    category: str = ""
+    device_model: str = ""
+    uploader: str = ""
+    #: processing / ready / failed
+    status: str = "processing"
+    n_chunks: int = 0
+    error: str = ""
+    source_path: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class DocumentListResponse(BaseModel):
+    items: list[DocumentItem]
+    total: int
+    limit: int
+    offset: int
+    trace_id: str
+
+
 class IndexRebuildRequest(BaseModel):
     scope: Literal["all", "incremental"] = "all"
     force: bool = False

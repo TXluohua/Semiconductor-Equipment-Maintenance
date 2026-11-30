@@ -1,0 +1,360 @@
+"""知识包交付层测试（M1）：构建 / 签名 / 校验 / 导入 / 回滚 / 绑定。
+
+约定：与其他测试一致，用 `asyncio.run(...)` 调异步函数，不引入 pytest-asyncio 配置。
+向量化用 hashing、向量库用 simple —— 不加载模型、不联网，单测秒级。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from backend.packaging import (  # noqa: E402
+    MANIFEST_NAME,
+    SIGNATURE_NAME,
+    PackageError,
+    build_package,
+    generate_keypair,
+    install_package,
+    installed_versions,
+    package_status,
+    rollback_to,
+    verify_binding,
+    verify_package_file,
+)
+from backend.setting import Settings  # noqa: E402
+
+_DOC_TEMPLATE = """---
+doc_title: 刻蚀设备维护手册
+version: V3.2
+category: 设备维护
+device_model: Etcher-A
+---
+
+<!-- page: 1 -->
+
+## 1.1 气体管路检查
+
+每 4000 运行小时检查一次气体管路接头，发现泄漏须立即更换密封件。
+
+<!-- page: 2 -->
+
+## 1.2 腔体清洁
+
+每次开腔后清洁腔体，记录清洁时间与负责人。
+"""
+
+
+@pytest.fixture()
+def env(tmp_path: Path):
+    """隔离环境：临时目录 + hashing 向量化 + 自签名密钥。"""
+
+    keys = tmp_path / "keys"
+    generate_keypair(keys / "private.pem", keys / "public.pem")
+    settings = Settings(  # type: ignore[call-arg]
+        package_dir=tmp_path / "packages",
+        chroma_dir=tmp_path / "chroma",
+        package_public_key=keys / "public.pem",
+        package_private_key=keys / "private.pem",
+        package_strict=True,
+        device_models=["Etcher-A"],
+        embedding_provider="hashing",
+        vector_backend="simple",
+        app_version="0.1.0",
+    )
+    Path(settings.package_dir).mkdir(parents=True, exist_ok=True)
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "etch.md").write_text(_DOC_TEMPLATE, encoding="utf-8")
+    (docs / "safety.md").write_text(
+        _DOC_TEMPLATE.replace("刻蚀设备维护手册", "安全作业标准").replace("## 1.1", "## 2.1"),
+        encoding="utf-8",
+    )
+    return {"settings": settings, "docs": docs, "keys": keys, "tmp": tmp_path}
+
+
+def _build(env, *, version="2026.11.1", docs=None, devices=("Etcher-A",)):
+    return build_package(
+        docs or env["docs"],
+        env["tmp"] / "dist",
+        version=version,
+        private_key=env["keys"] / "private.pem",
+        applicable_devices=list(devices),
+        summary="测试包",
+    )
+
+
+def _rewrite_zip(src: Path, dst: Path, *, drop: str = "", mutate: str = "", extra: bool = False) -> None:
+    with zipfile.ZipFile(src) as archive:
+        members = [(info.filename, archive.read(info.filename)) for info in archive.infolist()]
+    with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in members:
+            if name == drop:
+                continue
+            if name == mutate:
+                data = data[:-1] + bytes([data[-1] ^ 0xFF])
+            archive.writestr(name, data)
+        if extra:
+            archive.writestr("docs/extra.md", b"unlisted")
+
+
+# --------------------------------------------------------------------------- #
+# 构建与签名
+# --------------------------------------------------------------------------- #
+
+
+def test_build_is_reproducible(env):
+    first = _build(env)
+    second = _build(env)
+    assert first.path.read_bytes() == second.path.read_bytes()
+    assert first.manifest.package_id == second.manifest.package_id
+
+
+def test_manifest_contains_files_and_hash(env):
+    result = _build(env)
+    manifest = result.manifest
+    assert manifest.document_count == 2
+    assert manifest.applicable_devices == ["Etcher-A"]
+    assert {entry.path for entry in manifest.files} == {"docs/etch.md", "docs/safety.md"}
+    assert all(len(entry.sha256) == 64 for entry in manifest.files)
+    assert manifest.package_id.startswith("pkg-")
+
+
+def test_package_contains_manifest_signature_and_changelog(env):
+    result = _build(env)
+    with zipfile.ZipFile(result.path) as archive:
+        names = set(archive.namelist())
+    assert {MANIFEST_NAME, SIGNATURE_NAME, "CHANGELOG.md"} <= names
+    assert "docs/etch.md" in names
+
+
+def test_verify_passes_and_reports_signature(env):
+    result = _build(env)
+    verified = verify_package_file(
+        result.path, public_key=env["keys"] / "public.pem", device_models=["Etcher-A"]
+    )
+    assert verified.signature_verified is True
+    assert verified.manifest.package_id == result.manifest.package_id
+
+
+def test_tampered_document_is_rejected(env):
+    result = _build(env)
+    bad = env["tmp"] / "bad-doc.zip"
+    _rewrite_zip(result.path, bad, mutate="docs/etch.md")
+    with pytest.raises(PackageError) as info:
+        verify_package_file(bad, public_key=env["keys"] / "public.pem")
+    assert info.value.code == "PACKAGE_HASH_MISMATCH"
+
+
+def test_tampered_signature_is_rejected(env):
+    result = _build(env)
+    bad = env["tmp"] / "bad-sig.zip"
+    _rewrite_zip(result.path, bad, mutate=SIGNATURE_NAME)
+    with pytest.raises(PackageError) as info:
+        verify_package_file(bad, public_key=env["keys"] / "public.pem")
+    assert info.value.code == "PACKAGE_INVALID_SIGNATURE"
+
+
+def test_missing_signature_is_rejected_in_strict_mode(env):
+    result = _build(env)
+    bad = env["tmp"] / "unsigned.zip"
+    _rewrite_zip(result.path, bad, drop=SIGNATURE_NAME)
+    with pytest.raises(PackageError) as info:
+        verify_package_file(bad, public_key=env["keys"] / "public.pem")
+    assert info.value.code == "PACKAGE_INVALID_SIGNATURE"
+
+
+def test_device_mismatch_is_rejected(env):
+    result = _build(env)
+    with pytest.raises(PackageError) as info:
+        verify_package_file(result.path, public_key=env["keys"] / "public.pem", device_models=["CVD-200"])
+    assert info.value.code == "PACKAGE_DEVICE_MISMATCH"
+
+
+def test_min_app_version_is_enforced(env):
+    result = build_package(
+        env["docs"],
+        env["tmp"] / "dist",
+        version="2026.11.9",
+        private_key=env["keys"] / "private.pem",
+        min_app_version="9.9.9",
+    )
+    with pytest.raises(PackageError) as info:
+        verify_package_file(
+            result.path, public_key=env["keys"] / "public.pem", app_version="0.1.0"
+        )
+    assert info.value.code == "PACKAGE_APP_TOO_OLD"
+
+
+def test_unlisted_file_is_rejected(env):
+    result = _build(env)
+    bad = env["tmp"] / "extra.zip"
+    _rewrite_zip(result.path, bad, extra=True)
+    with pytest.raises(PackageError) as info:
+        verify_package_file(bad, public_key=env["keys"] / "public.pem")
+    assert info.value.code == "PACKAGE_UNEXPECTED_FILE"
+
+
+def test_zip_slip_is_rejected(env):
+    result = _build(env)
+    bad = env["tmp"] / "slip.zip"
+    with zipfile.ZipFile(result.path) as archive:
+        members = [(info.filename, archive.read(info.filename)) for info in archive.infolist()]
+    with zipfile.ZipFile(bad, "w") as archive:
+        for name, data in members:
+            archive.writestr(name, data)
+        archive.writestr("../../evil.md", b"x")
+    with pytest.raises(PackageError) as info:
+        verify_package_file(bad, public_key=env["keys"] / "public.pem")
+    assert info.value.code == "PACKAGE_UNSAFE_PATH"
+
+
+# --------------------------------------------------------------------------- #
+# 安装 / 激活 / 回滚 / 审计
+# --------------------------------------------------------------------------- #
+
+
+def test_install_builds_index_with_package_metadata(env):
+    result = _build(env)
+    settings = env["settings"]
+    outcome = asyncio.run(install_package(result.path, settings=settings, activate=True))
+
+    assert outcome["chunks"] > 0
+    manifest = json.loads((Path(settings.chroma_dir) / MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert manifest["package_id"] == result.manifest.package_id
+    assert manifest["package_version"] == "2026.11.1"
+    binding = verify_binding(settings)
+    assert binding["ok"] is True
+    assert binding["active"]["version"] == "2026.11.1"
+
+
+def test_install_same_package_twice_conflicts(env):
+    result = _build(env)
+    settings = env["settings"]
+    asyncio.run(install_package(result.path, settings=settings, build_index=False))
+    with pytest.raises(PackageError) as info:
+        asyncio.run(install_package(result.path, settings=settings, build_index=False))
+    assert info.value.code == "PACKAGE_VERSION_EXISTS"
+
+
+def test_rollback_restores_previous_version(env):
+    settings = env["settings"]
+    v1 = _build(env, version="2026.11.1")
+    first = asyncio.run(install_package(v1.path, settings=settings, activate=True))
+
+    docs_v2 = env["tmp"] / "docs_v2"
+    import shutil
+
+    shutil.copytree(env["docs"], docs_v2)
+    target = docs_v2 / "etch.md"
+    target.write_text(target.read_text(encoding="utf-8") + "\n\n新增一段。\n", encoding="utf-8")
+    v2 = _build(env, version="2026.11.2", docs=docs_v2)
+    second = asyncio.run(install_package(v2.path, settings=settings, activate=True))
+
+    assert second["chunks"] >= first["chunks"]
+    assert package_status(settings)["binding"]["active"]["version"] == "2026.11.2"
+
+    result = rollback_to(v1.manifest.package_id, settings=settings)
+    assert result["active_version"] == "2026.11.1"
+    status = package_status(settings)
+    assert status["binding"]["ok"] is True
+    assert status["binding"]["index"]["n_chunks"] == first["chunks"]
+
+
+def test_binding_detects_pointer_tampering(env):
+    settings = env["settings"]
+    result = _build(env)
+    asyncio.run(install_package(result.path, settings=settings, activate=True))
+
+    active_file = Path(settings.package_dir) / "active.json"
+    payload = json.loads(active_file.read_text(encoding="utf-8"))
+    payload["package_id"] = "pkg-000000000000"
+    active_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(PackageError) as info:
+        verify_binding(settings)
+    assert info.value.code == "PACKAGE_INDEX_MISMATCH"
+
+
+def test_audit_records_install_and_rollback(env):
+    settings = env["settings"]
+    v1 = _build(env, version="2026.11.1")
+    v2 = _build(env, version="2026.11.2")
+    asyncio.run(install_package(v1.path, settings=settings, activate=True))
+    asyncio.run(install_package(v2.path, settings=settings, activate=True))
+    rollback_to(v1.manifest.package_id, settings=settings)
+
+    audit = Path(settings.package_dir) / "audit.jsonl"
+    rows = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines() if line]
+    actions = [row["action"] for row in rows]
+    assert "install" in actions
+    assert any(action in {"rollback", "activate"} for action in actions)
+    assert all(row["at"] for row in rows)
+
+
+def test_installed_versions_marks_active(env):
+    settings = env["settings"]
+    result = _build(env)
+    asyncio.run(install_package(result.path, settings=settings, activate=True))
+    versions = installed_versions(settings)
+    assert len(versions) == 1
+    assert versions[0]["package_id"] == result.manifest.package_id
+    assert versions[0]["active"] is True
+
+def test_package_routes_registered():
+    from backend.routers import api_router
+
+    paths = {route.path for route in api_router.routes}
+    assert "/admin/package" in paths
+    assert "/admin/package/import" in paths
+    assert "/admin/package/rollback" in paths
+    assert "/admin/package/history" in paths
+    assert "/admin/package/jobs/{job_id}" in paths
+
+# --------------------------------------------------------------------------- #
+# 延迟激活：服务运行中目录被占用时，登记待生效，重启时应用
+# --------------------------------------------------------------------------- #
+
+
+def test_deferred_activation_when_index_locked(env, monkeypatch):
+    from backend.packaging import apply_pending_activation, pending_activation
+    from backend.packaging import installer as installer_mod
+
+    settings = env["settings"]
+    v1 = _build(env, version="2026.11.1")
+    v2 = _build(env, version="2026.11.2")
+    asyncio.run(install_package(v1.path, settings=settings, activate=True))
+    asyncio.run(install_package(v2.path, settings=settings, activate=False))
+
+    # 模拟 Windows 上服务占用索引目录：目录切换直接抛 OSError
+    def _boom(*_args, **_kwargs):
+        raise OSError("目录被占用")
+
+    monkeypatch.setattr(installer_mod, "_swap_index_dirs", _boom)
+
+    result = installer_mod.activate_version(
+        v2.manifest.package_id, settings=settings, defer_on_lock=True
+    )
+    assert result["pending_restart"] is True
+    pending = pending_activation(settings)
+    assert pending["package_id"] == v2.manifest.package_id
+    # 当前生效版本没有被改动
+    assert package_status(settings)["binding"]["active"]["version"] == "2026.11.1"
+
+    # 启动流程应用待生效切换（此时目录已释放）
+    monkeypatch.undo()
+    applied = apply_pending_activation(settings)
+    assert applied is not None
+    assert package_status(settings)["binding"]["active"]["version"] == "2026.11.2"
+    assert pending_activation(settings) == {}
+

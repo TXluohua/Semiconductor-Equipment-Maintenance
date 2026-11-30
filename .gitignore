@@ -36,3 +36,15 @@ frontend/dist/
 frontend/.vite/
 *.tsbuildinfo
 data/eval/fixtures/
+
+# ---- 知识包交付（M1）----
+# 私钥只留打包机，绝不入库；公钥可分发
+backend/config/package_private.pem
+backend/config/package_public.pem
+# 打包产物与本地安装的包不入库
+dist/
+m1-acceptance-*/
+
+# ---- 测试与分词缓存 ----
+pytest-of-*/
+jieba.cache

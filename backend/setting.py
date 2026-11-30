@@ -52,6 +52,17 @@ class Settings(BaseSettings):
     checkpoint_path: Path = DATA_DIR / "sqlite" / "checkpoints.sqlite"
     #: badcase 记录文件（FR-07：驳回案例记入）
     badcases_path: Path = PROJECT_ROOT / "data" / "eval" / "badcases.md"
+    # ------------------------------------------------------------ 知识包交付
+    #: 已安装的知识包与版本目录（见 backend/packaging/installer.py）
+    package_dir: Path = DATA_DIR / "packages"
+    #: 验签公钥（客户机只放公钥；私钥只在打包机上）
+    package_public_key: Path = BACKEND_DIR / "config" / "package_public.pem"
+    #: 打包私钥（默认路径仅供打包机使用，客户机不应存在此文件）
+    package_private_key: Path = BACKEND_DIR / "config" / "package_private.pem"
+    #: 严格模式：无签名/验签失败一律拒绝导入（生产必须为 True）
+    package_strict: bool = True
+    #: 本机适用的设备型号（用于包适用性校验；空列表表示不限）
+    device_models: list[str] = []
     #: 静态资源访问前缀（引用卡片展示原图用）
     static_url_prefix: str = "/static"
 
@@ -248,6 +259,7 @@ class Settings(BaseSettings):
             self.upload_dir,
             self.image_dir,
             self.chroma_dir,
+            self.package_dir,
             self.sqlite_dir,
             self.checkpoint_path.parent,
         ):
