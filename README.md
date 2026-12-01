@@ -10,10 +10,26 @@
 
 ---
 
+## 登录（最小闭环）
+
+```bash
+# 首次部署：建一个管理员（或设置 BOOTSTRAP_ADMIN_PASSWORD 后首次启动自动创建）
+.venv/bin/python scripts/create_user.py --username admin --role admin
+
+# 启动后打开前端，用账号密码登录；登录态是 HttpOnly Cookie（默认 12 小时）
+```
+
+- 角色：`admin`（全部写权限）/ `engineer`（只读+问答）/ `operator`（维护+安全）/ `guest`（安全标准）；
+- 写操作（文档删除、知识包、采购审批/结算、发证）在接口层校验 admin，前端只是提前置灰；
+- 会话与问答记录带 `user_id`，A 打不开 B 的会话；
+- 兼容开关：`AUTH_ENFORCE=false` 退回匿名、`AUTH_ALLOW_HEADER=true` 允许 `X-User-Role`（联调/旧客户端）。
+
+完整说明见 [`docs/项目总文档.md`](docs/项目总文档.md)。
+
 ## 当前状态
 
 **端到端已跑通**：LangGraph 九节点主链路 + RAG 检索生成 + FastAPI 接口层 + Vue3 前端。
-**单测 200 passed；接口 46 个；健康检查 8 个组件（新增「知识包」）；前端 `vue-tsc` 与 `vite build` 均通过。**
+**单测 207 passed；接口 53 个；健康检查 8 个组件（新增「知识包」）；前端 `vue-tsc` 与 `vite build` 均通过。**
 **交付层（M1）已落地**：签名的知识包、版本三绑定、导入/回滚、安装审计、待重启生效，随设备交付可用。
 
 | 层 | 状态 | 位置 |
