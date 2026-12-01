@@ -36,6 +36,22 @@ _CLOUD_KEYS = ("deepseek_api_key", "dashscope_api_key")
 
 
 @pytest.fixture(autouse=True)
+def _auth_not_enforced() -> Iterator[None]:
+    """单测默认关闭登录强制：路由用例不需要先建账号。
+
+    登录/授权本身有专门的用例（tests/test_api/test_auth.py），那里会显式打开。
+    """
+
+    settings = get_settings()
+    saved = settings.auth_enforce
+    settings.auth_enforce = False
+    try:
+        yield
+    finally:
+        settings.auth_enforce = saved
+
+
+@pytest.fixture(autouse=True)
 def _no_cloud_keys() -> Iterator[None]:
     """默认清空云端密钥：用例走本地降级路径，不产生任何外部调用。"""
 

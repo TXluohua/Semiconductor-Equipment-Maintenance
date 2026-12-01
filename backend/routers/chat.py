@@ -39,7 +39,8 @@ from ..schemas import (
     SessionListResponse,
 )
 from ..setting import get_settings
-from . import ApiError, get_chat_service, get_kb_service, get_trace_id
+from . import ApiError, get_chat_service, get_kb_service, get_trace_id, require_user
+from ..security.auth import AuthUser
 
 logger = logging.getLogger(__name__)
 
@@ -214,6 +215,7 @@ async def upload_image(
 @router.post("/chat/stream", summary="提问（SSE 流式）")
 async def chat_stream(
     payload: ChatRequest,
+    user: AuthUser = Depends(require_user),
     user_id: str = Header(default="anonymous", alias="X-User-Id"),
     user_role: str = Header(default="engineer", alias="X-User-Role"),
     service: Any = Depends(get_chat_service),
@@ -225,7 +227,18 @@ async def chat_stream(
     开发文档 §1.4），本层不得裁剪答案内容。
     """
 
-    stream = service.stream_answer(payload, user_id=user_id, user_role=user_role, trace_id=trace_id)
+    # 登录用户优先；没有登录时（AUTH_ENFORCE=false）退回请求头身份
+    effective_user = user.username if user.user_id else user_id
+    effective_role = user.role or user_role
+    kwargs: dict[str, object] = {
+        "user_id": effective_user,
+        "user_role": effective_role,
+        "trace_id": trace_id,
+    }
+    # 只有登录用户才需要传主键；匿名时不传，兼容只实现旧签名的 service
+    if user.user_id:
+        kwargs["user_pk"] = user.user_id
+    stream = service.stream_answer(payload, **kwargs)
     # 兼容两种 service 写法：async generator 直接返回，或 coroutine 返回迭代器
     if inspect.isawaitable(stream):
         stream = await stream
@@ -252,12 +265,15 @@ async def list_sessions(
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     keyword: str | None = Query(default=None, description="按标题模糊搜索"),
+    user: AuthUser = Depends(require_user),
     service: Any = Depends(get_chat_service),
     trace_id: str = Depends(get_trace_id),
 ) -> SessionListResponse:
     """会话列表（FR-06）。"""
 
-    items, total = await service.list_sessions(limit=limit, offset=offset, keyword=keyword)
+    items, total = await service.list_sessions(
+        limit=limit, offset=offset, keyword=keyword, user_pk=user.user_id
+    )
     return SessionListResponse(items=items, total=total, limit=limit, offset=offset, trace_id=trace_id)
 
 
@@ -271,6 +287,7 @@ async def list_messages(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     with_citations: bool = Query(default=True),
+    user: AuthUser = Depends(require_user),
     service: Any = Depends(get_chat_service),
     trace_id: str = Depends(get_trace_id),
 ) -> MessageListResponse:
@@ -281,7 +298,11 @@ async def list_messages(
     """
 
     result = await service.list_messages(
-        session_id, limit=limit, offset=offset, with_citations=with_citations
+        session_id,
+        limit=limit,
+        offset=offset,
+        with_citations=with_citations,
+        user_pk=user.user_id,
     )
     if result is None:
         raise ApiError(404, "SESSION_NOT_FOUND", f"会话不存在：{session_id}")

@@ -12,7 +12,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 from pydantic import BaseModel, Field
 
-from . import ApiError, get_package_service, get_trace_id
+from . import ApiError, get_package_service, get_trace_id, require_admin, require_user
+from ..security.auth import AuthUser
 
 router = APIRouter(tags=["知识包"])
 
@@ -71,6 +72,7 @@ async def import_package_endpoint(
     activate: bool = Form(default=True, description="导入后是否立即生效"),
     replace: bool = Form(default=False, description="同包已存在时是否覆盖"),
     operator: str = Form(default="", description="操作人（审计用）"),
+    user: AuthUser = Depends(require_admin),
     scope_devices: str = Form(
         default="",
         description="灰度批次：只在这些设备型号上激活，逗号分隔；留空=全部",
@@ -91,7 +93,7 @@ async def import_package_endpoint(
         file,
         activate=activate,
         replace=replace,
-        operator=operator,
+        operator=operator or user.username,
         scope_devices=scope,
         scope_percentage=scope_percentage,
         trace_id=trace_id,
@@ -113,6 +115,7 @@ async def package_job_endpoint(
 @router.post("/admin/package/rollback", summary="回滚到指定版本")
 async def rollback_endpoint(
     payload: RollbackRequest,
+    user: AuthUser = Depends(require_admin),
     service: Any = Depends(get_package_service),
     trace_id: str = Depends(get_trace_id),
 ) -> dict[str, Any]:
@@ -120,7 +123,7 @@ async def rollback_endpoint(
 
     return await service.rollback(
         payload.version,
-        operator=payload.operator,
+        operator=payload.operator or user.username,
         scope_devices=payload.scope_devices,
         scope_percentage=payload.scope_percentage,
         trace_id=trace_id,
@@ -130,17 +133,21 @@ async def rollback_endpoint(
 @router.post("/admin/package/uninstall", summary="卸载非生效版本")
 async def uninstall_endpoint(
     payload: UninstallRequest,
+    user: AuthUser = Depends(require_admin),
     service: Any = Depends(get_package_service),
     trace_id: str = Depends(get_trace_id),
 ) -> dict[str, Any]:
     """删除某个历史版本的文档与索引（不能是当前生效版本）。"""
 
-    return await service.uninstall(payload.version, operator=payload.operator, trace_id=trace_id)
+    return await service.uninstall(
+        payload.version, operator=payload.operator or user.username, trace_id=trace_id
+    )
 
 
 @router.get("/admin/package/receipts", summary="通告回执队列")
 async def receipts_endpoint(
     limit: int = Query(default=20, ge=1, le=100),
+    user: AuthUser = Depends(require_admin),
     service: Any = Depends(get_package_service),
     trace_id: str = Depends(get_trace_id),
 ) -> dict[str, Any]:
@@ -151,6 +158,7 @@ async def receipts_endpoint(
 
 @router.post("/admin/package/receipts/flush", summary="重试投递回执")
 async def flush_receipts_endpoint(
+    user: AuthUser = Depends(require_admin),
     service: Any = Depends(get_package_service),
     trace_id: str = Depends(get_trace_id),
 ) -> dict[str, Any]:
@@ -162,13 +170,14 @@ async def flush_receipts_endpoint(
 @router.post("/admin/package/ack", summary="确认安全通告（已知悉）")
 async def ack_endpoint(
     payload: AckRequest,
+    user: AuthUser = Depends(require_admin),
     service: Any = Depends(get_package_service),
     trace_id: str = Depends(get_trace_id),
 ) -> dict[str, Any]:
     """安全类更新导入后，管理员点「已知悉」：写回 active.json 并留审计。"""
 
     return await service.acknowledge(
-        operator=payload.operator, note=payload.note, trace_id=trace_id
+        operator=payload.operator or user.username, note=payload.note, trace_id=trace_id
     )
 
 

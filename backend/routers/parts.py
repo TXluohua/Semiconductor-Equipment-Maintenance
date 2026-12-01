@@ -41,6 +41,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Path, Query
 
+from ..security.auth import AuthUser
 from ..schemas import (
     OrderActionRequest,
     OrderCreateRequest,
@@ -54,7 +55,7 @@ from ..schemas import (
     SettlementRequest,
     SettlementResponse,
 )
-from . import ApiError, get_parts_service, get_trace_id
+from . import require_admin, ApiError, get_parts_service, get_trace_id
 
 router = APIRouter(tags=["备件商城与采购"])
 
@@ -272,6 +273,7 @@ async def submit_order(
     summary="审批通过（人工确认）",
 )
 async def approve_order(
+    _admin: AuthUser = Depends(require_admin),
     order_id: int = Path(..., ge=1),
     payload: OrderActionRequest = Body(default_factory=OrderActionRequest),
     service: Any = Depends(get_parts_service),
@@ -295,6 +297,7 @@ async def approve_order(
     summary="驳回 / 取消采购申请",
 )
 async def reject_order(
+    _admin: AuthUser = Depends(require_admin),
     order_id: int = Path(..., ge=1),
     payload: OrderActionRequest = Body(..., description="reason 必填；取消请用 cancel:/取消： 前缀"),
     service: Any = Depends(get_parts_service),
@@ -320,6 +323,7 @@ async def reject_order(
     summary="收货登记",
 )
 async def receive_order(
+    _admin: AuthUser = Depends(require_admin),
     order_id: int = Path(..., ge=1),
     payload: OrderActionRequest = Body(default_factory=OrderActionRequest),
     service: Any = Depends(get_parts_service),
@@ -339,6 +343,7 @@ async def receive_order(
     summary="订单结算",
 )
 async def settle_order(
+    _admin: AuthUser = Depends(require_admin),
     order_id: int = Path(..., ge=1),
     payload: SettlementRequest = Body(default_factory=SettlementRequest),
     service: Any = Depends(get_parts_service),

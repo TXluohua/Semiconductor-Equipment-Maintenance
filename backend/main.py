@@ -57,6 +57,15 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
     # 待生效的知识包切换：导入/回滚时若索引目录被占用，会登记 pending.json，
     # 这里在绑定自检之前完成切换，保证"重启即生效"而不是让用户手动再点一次。
+    # 首次部署引导：库里没有账号且设置了 BOOTSTRAP_ADMIN_PASSWORD 时创建管理员
+    try:
+        from .security.users import bootstrap_admin
+
+        if await bootstrap_admin():
+            logger.warning("已创建初始管理员账号；请尽快修改 BOOTSTRAP_ADMIN_PASSWORD")
+    except Exception:  # noqa: BLE001 - 引导失败不应阻止服务启动
+        logger.exception("创建初始管理员失败（可改用 scripts/create_user.py）")
+
     try:
         from .packaging import apply_pending_activation
 

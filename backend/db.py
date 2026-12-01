@@ -81,6 +81,25 @@ LongText = Text().with_variant(mysql.LONGTEXT(), "mysql")
 JSONColumn = JSON().with_variant(sqlite.JSON(), "sqlite")
 
 
+class User(Base):
+    """登录账号（最小登录：用户名 + 密码哈希 + 角色）。
+
+    角色是**授权的事实来源**：请求头 `X-User-Role` 只在 `AUTH_ALLOW_HEADER=true`
+    或 `AUTH_ENFORCE=false` 时作为兼容身份使用。
+    """
+
+    __tablename__ = "user"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    #: pbkdf2_sha256$iterations$salt$hash
+    password_hash: Mapped[str] = mapped_column(String(256), default="")
+    #: admin / engineer / operator / guest
+    role: Mapped[str] = mapped_column(String(16), default="engineer", index=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_utcnow)
+
+
 class SessionMap(Base):
     """session_id <-> thread_id 映射（开发文档 5.6）。"""
 
@@ -89,6 +108,8 @@ class SessionMap(Base):
     session_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     thread_id: Mapped[str] = mapped_column(String(128), unique=True, index=True)
     title: Mapped[str] = mapped_column(String(255), default="")
+    #: 会话归属（登录用户 id；0 = 匿名/旧数据）
+    user_id: Mapped[int] = mapped_column(Integer, default=0, index=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_utcnow, onupdate=_utcnow)
 
@@ -113,6 +134,8 @@ class QaRecord(Base):
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     image_ids: Mapped[list[Any]] = mapped_column(JSONColumn, default=list)
     answer_mode: Mapped[str] = mapped_column(String(16), default="qa")
+    #: 提问者（登录用户 id；0 = 匿名/旧数据）
+    user_id: Mapped[int] = mapped_column(Integer, default=0, index=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_utcnow, index=True)
 
 
@@ -435,6 +458,23 @@ class PackageInstall(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_utcnow, index=True)
 
 
+async def _ensure_sqlite_columns(conn) -> None:
+    """给老库补新增列（SQLite 没有 ADD COLUMN IF NOT EXISTS）。
+
+    只补"可空/有默认值"的列，不做数据搬迁；MySQL 部署请走正式迁移脚本。
+    """
+
+    additions = (
+        ("session_map", "user_id", "ALTER TABLE session_map ADD COLUMN user_id INTEGER DEFAULT 0"),
+        ("qa_record", "user_id", "ALTER TABLE qa_record ADD COLUMN user_id INTEGER DEFAULT 0"),
+    )
+    for table, column, ddl in additions:
+        rows = (await conn.exec_driver_sql(f"PRAGMA table_info({table})")).fetchall()
+        if column not in {row[1] for row in rows}:
+            await conn.exec_driver_sql(ddl)
+            logger.info("已为 %s 补充列 %s", table, column)
+
+
 async def init_db() -> tuple[bool, str]:
     """建表并返回 (是否可用, 说明)。失败不抛错，由健康检查暴露。"""
 
@@ -450,6 +490,9 @@ async def init_db() -> tuple[bool, str]:
         engine = get_engine()
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            # create_all 只建表不加列：已有 SQLite 库需要补 user_id 这类新增列
+            if settings.database_url.startswith("sqlite"):
+                await _ensure_sqlite_columns(conn)
         _available, _detail = True, "已连接"
         logger.info("数据库已就绪：%d 张表", len(Base.metadata.tables))
     except Exception as exc:  # noqa: BLE001 - 数据库不可用不能让应用起不来

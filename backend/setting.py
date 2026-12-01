@@ -78,6 +78,18 @@ class Settings(BaseSettings):
     package_strict: bool = True
     #: 本机适用的设备型号（用于包适用性校验；空列表表示不限）
     device_models: list[str] = []
+    # ---------------------------------------------------------------- 登录
+    #: Cookie 签名密钥；留空则首次自动生成并落盘到 data/auth_secret
+    auth_secret: str = ""
+    auth_cookie_name: str = "smka_session"
+    auth_ttl_hours: int = 12
+    #: 是否强制登录（false 用于本地联调/旧客户端）
+    auth_enforce: bool = True
+    #: 是否允许用 X-User-Id / X-User-Role 作为兼容身份（无 Cookie 时）
+    auth_allow_header: bool = True
+    #: Cookie 是否只走 HTTPS（生产开）
+    auth_cookie_secure: bool = False
+
     #: 本机唯一标识（按比例灰度用）；默认取主机名，多实例部署时请显式配置
     device_id: str = Field(default_factory=_default_device_id)
     #: 通告回执的接收地址（原厂端），留空则只落本地 outbox

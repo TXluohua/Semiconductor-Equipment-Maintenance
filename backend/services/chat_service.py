@@ -97,7 +97,9 @@ class FeedbackRecord:
 # --------------------------------------------------------------------------- #
 
 
-async def _ensure_session(session_id: str | None, *, question: str) -> SessionRef:
+async def _ensure_session(
+    session_id: str | None, *, question: str, user_pk: int = 0
+) -> SessionRef:
     """取会话；缺省则新建。数据库不可用时退化为临时会话（不落库）。"""
 
     if not db.is_available():
@@ -109,12 +111,19 @@ async def _ensure_session(session_id: str | None, *, question: str) -> SessionRe
             row = await session.get(db.SessionMap, session_id)
             if row is None:
                 raise ServiceError(404, "SESSION_NOT_FOUND", f"会话不存在：{session_id}")
+            # 会话归属校验：不是自己的会话一律当作不存在（不泄露它是否存在）
+            if row.user_id and user_pk and row.user_id != user_pk:
+                raise ServiceError(404, "SESSION_NOT_FOUND", f"会话不存在：{session_id}")
             return SessionRef(row.session_id, row.thread_id, row.title or "")
 
         resolved = session_registry.new_session_id()
         thread_id = session_registry.thread_id(resolved)
         title = make_title(question)
-        session.add(db.SessionMap(session_id=resolved, thread_id=thread_id, title=title))
+        session.add(
+            db.SessionMap(
+                session_id=resolved, thread_id=thread_id, title=title, user_id=int(user_pk or 0)
+            )
+        )
         return SessionRef(resolved, thread_id, title)
 
 
@@ -154,6 +163,7 @@ async def stream_answer(
     user_id: str,
     user_role: str,
     trace_id: str,
+    user_pk: int = 0,
 ) -> AsyncIterator[str]:
     """跑一次问答并产出 SSE 文本块。"""
 
@@ -161,7 +171,11 @@ async def stream_answer(
 
     # ---- 会话（此处的失败只能用 error 事件表达：响应头早已发出）----
     try:
-        ref = await _ensure_session(payload.session_id, question=payload.question)
+        session_kwargs: dict[str, Any] = {"question": payload.question}
+        # 匿名不传 user_pk：兼容只实现旧签名的桩/扩展
+        if user_pk:
+            session_kwargs["user_pk"] = user_pk
+        ref = await _ensure_session(payload.session_id, **session_kwargs)
     except ServiceError as exc:
         yield sse("error", ErrorEvent(code=exc.code, message=exc.message).model_dump())
         return
@@ -248,7 +262,13 @@ async def stream_answer(
         yield sse("citations", CitationsEvent(items=citations).model_dump())
 
         latency_ms = int((time.perf_counter() - started) * 1000)
-        qa_id = await _persist_qa(ref, payload, final, trace_id=trace_id, latency_ms=latency_ms)
+        persist_kwargs: dict[str, Any] = {
+            "trace_id": trace_id,
+            "latency_ms": latency_ms,
+        }
+        if user_pk:
+            persist_kwargs["user_pk"] = user_pk
+        qa_id = await _persist_qa(ref, payload, final, **persist_kwargs)
 
         done_payload = DoneEvent(
             status=final.get("status") or "NOT_COVERED",
@@ -264,7 +284,10 @@ async def stream_answer(
         yield sse("done", done_payload)
     else:
         latency_ms = int((time.perf_counter() - started) * 1000)
-        await _persist_qa(ref, payload, final, trace_id=trace_id, latency_ms=latency_ms)
+        fault_kwargs: dict[str, Any] = {"trace_id": trace_id, "latency_ms": latency_ms}
+        if user_pk:
+            fault_kwargs["user_pk"] = user_pk
+        await _persist_qa(ref, payload, final, **fault_kwargs)
 
 
 # --------------------------------------------------------------------------- #
@@ -279,6 +302,7 @@ async def _persist_qa(
     *,
     trace_id: str,
     latency_ms: int,
+    user_pk: int = 0,
 ) -> int | None:
     """写 qa_record 并刷新会话时间；失败只记日志，不影响已发出的回答。"""
 
@@ -303,6 +327,7 @@ async def _persist_qa(
                 latency_ms=latency_ms,
                 image_ids=list(payload.image_ids or []),
                 answer_mode=payload.mode,
+                user_id=int(user_pk or 0),
             )
             session.add(record)
             await session.flush()
@@ -359,6 +384,7 @@ async def list_sessions(
     limit: int,
     offset: int,
     keyword: str | None = None,
+    user_pk: int = 0,
 ) -> tuple[list[SessionItem], int]:
     """会话列表（FR-06）。"""
 
@@ -385,6 +411,9 @@ async def list_sessions(
         .order_by(db.SessionMap.updated_at.desc())
     )
     total_stmt = select(func.count()).select_from(db.SessionMap)
+    if user_pk:
+        stmt = stmt.where(db.SessionMap.user_id == user_pk)
+        total_stmt = total_stmt.where(db.SessionMap.user_id == user_pk)
     if keyword:
         pattern = f"%{keyword}%"
         stmt = stmt.where(db.SessionMap.title.like(pattern))
@@ -414,6 +443,7 @@ async def list_messages(
     limit: int,
     offset: int,
     with_citations: bool = True,
+    user_pk: int = 0,
 ) -> tuple[SessionRef, list[MessageItem], int] | None:
     """历史消息（FR-04 / FR-06）。分页作用于问答记录，total 为记录数的两倍。"""
 
@@ -422,6 +452,8 @@ async def list_messages(
     async with db.session_scope() as session:
         row = await session.get(db.SessionMap, session_id)
         if row is None:
+            return None
+        if row.user_id and user_pk and row.user_id != user_pk:
             return None
         ref = SessionRef(row.session_id, row.thread_id, row.title or "")
 

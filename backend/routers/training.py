@@ -30,6 +30,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 
+from ..security.auth import AuthUser
 from ..schemas import (
     CertificationListResponse,
     CertificationRequest,
@@ -39,7 +40,7 @@ from ..schemas import (
     QuizSubmitRequest,
     QuizSubmitResponse,
 )
-from . import ApiError, get_trace_id, get_training_service
+from . import require_admin, ApiError, get_trace_id, get_training_service
 
 router = APIRouter(tags=["考核认证"])
 
@@ -155,6 +156,7 @@ async def list_certifications(
 )
 async def issue_certification(
     payload: CertificationRequest,
+    _admin: AuthUser = Depends(require_admin),
     service: Any = Depends(get_training_service),
     trace_id: str = Depends(get_trace_id),
 ) -> CertificationResponse:

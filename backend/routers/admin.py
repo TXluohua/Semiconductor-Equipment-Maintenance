@@ -30,7 +30,8 @@ from ..schemas import (
     IndexRebuildRequest,
     JobStatusResponse,
 )
-from . import ApiError, get_chat_service, get_kb_service, get_trace_id
+from . import ApiError, get_chat_service, get_kb_service, get_trace_id, require_admin
+from ..security.auth import AuthUser
 
 router = APIRouter(tags=["管理"])
 
@@ -47,6 +48,7 @@ async def upload_document(
     version: str = Form(..., description="文档版本号，元数据完整性要求必填"),
     category: str = Form(..., description="设备维护 / 工艺 / 标准"),
     uploader: str | None = Form(default=None),
+    user: AuthUser = Depends(require_admin),
     service: Any = Depends(get_kb_service),
     trace_id: str = Depends(get_trace_id),
 ) -> DocumentUploadResponse:
@@ -80,6 +82,7 @@ async def upload_document(
 )
 async def rebuild_index(
     payload: IndexRebuildRequest | None = None,
+    user: AuthUser = Depends(require_admin),
     service: Any = Depends(get_kb_service),
     trace_id: str = Depends(get_trace_id),
 ) -> dict[str, Any]:
@@ -178,7 +181,7 @@ async def list_documents(
 async def delete_document(
     doc_id: int,
     purge_chunks: bool = Query(default=True, description="是否同时删除向量切片"),
-    user_role: str = Header(default="engineer", alias="X-User-Role"),
+    user: AuthUser = Depends(require_admin),
     service: Any = Depends(get_kb_service),
     trace_id: str = Depends(get_trace_id),
 ) -> dict[str, Any]:
@@ -189,6 +192,6 @@ async def delete_document(
     """
 
     return await service.delete_document(
-        doc_id, user_role=user_role, purge_chunks=purge_chunks, trace_id=trace_id
+        doc_id, user_role=user.role, purge_chunks=purge_chunks, trace_id=trace_id
     )
 
