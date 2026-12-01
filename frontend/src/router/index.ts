@@ -21,6 +21,12 @@ import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 const routes: RouteRecordRaw[] = [
   { path: '/', redirect: '/chat' },
   {
+    path: '/login',
+    name: 'login',
+    component: () => import('@/views/LoginView.vue'),
+    meta: { title: '登录', public: true },
+  },
+  {
     path: '/chat',
     name: 'chat',
     component: () => import('@/views/ChatView.vue'),
@@ -70,6 +76,18 @@ const routes: RouteRecordRaw[] = [
 const router = createRouter({
   history: createWebHistory(),
   routes,
+})
+
+// 登录守卫：除 /login 外都需要已登录；首次进入时向 /auth/me 要一次身份
+router.beforeEach(async (to) => {
+  if (to.meta.public) return true
+  const { useAuthStore } = await import('@/stores/auth')
+  const auth = useAuthStore()
+  if (!auth.initialized) {
+    await auth.fetchMe()
+  }
+  if (auth.user) return true
+  return { path: '/login', query: { redirect: to.fullPath } }
 })
 
 router.afterEach((to) => {

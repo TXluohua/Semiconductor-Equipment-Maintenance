@@ -36,4 +36,11 @@ window.addEventListener('unhandledrejection', (event) => {
   console.error('[app] 未处理的 Promise 拒绝：', humanizeError(event.reason))
 })
 
+// 任何接口返回 401（登录失效）→ 跳登录页，并带上当前路径
+window.addEventListener('smka:unauthorized', () => {
+  const current = router.currentRoute.value
+  if (current.path === '/login') return
+  void router.replace({ path: '/login', query: { redirect: current.fullPath } })
+})
+
 app.mount('#app')

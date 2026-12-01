@@ -12,9 +12,29 @@
  */
 import { Loading } from '@element-plus/icons-vue'
 import { computed, onErrorCaptured, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import { health, COMPONENT_LABELS, type HealthResponse } from '@/api/admin'
 import { humanizeError, isApiError, type ApiError } from '@/api/http'
+import { useAuthStore } from '@/stores/auth'
+
+const route = useRoute()
+const router = useRouter()
+const auth = useAuthStore()
+
+const isLoginPage = computed(() => route.path === '/login')
+
+const ROLE_LABELS: Record<string, string> = {
+  admin: '管理员',
+  engineer: '工程师',
+  operator: '操作岗',
+  guest: '访客',
+}
+
+async function doLogout(): Promise<void> {
+  await auth.logout()
+  await router.replace('/login')
+}
 
 const backendDown = ref<ApiError | null>(null)
 const healthData = ref<HealthResponse | null>(null)
@@ -73,7 +93,7 @@ onMounted(() => void checkHealth())
 
 <template>
   <div class="app scanlines">
-    <header class="app__header">
+    <header v-if="!isLoginPage" class="app__header">
       <div class="app__brand">
         <!-- 芯片状的品牌标记：比一个色块字母更能说明「半导体设备」这个领域 -->
         <span class="app__logo" aria-hidden="true">
@@ -119,6 +139,11 @@ onMounted(() => void checkHealth())
       </nav>
 
       <div class="app__status">
+        <div v-if="auth.user" class="app__user">
+          <span class="app__user-name">{{ auth.user.username }}</span>
+          <span class="app__user-role">{{ ROLE_LABELS[auth.user.role] ?? auth.user.role }}</span>
+          <el-button size="small" text @click="doLogout">退出</el-button>
+        </div>
         <button
           v-if="!healthData"
           class="app__health"
@@ -148,7 +173,7 @@ onMounted(() => void checkHealth())
 
     <!-- 后端未启动：给出可执行的启动命令，而不是一句「请求失败」 -->
     <el-alert
-      v-if="backendDown"
+      v-if="!isLoginPage && backendDown"
       class="app__banner"
       type="error"
       :closable="false"
@@ -168,7 +193,7 @@ onMounted(() => void checkHealth())
 
     <!-- 降级但不影响主链路（开发文档 R7）：MCP / 检查点等失败不应打断问答 -->
     <el-alert
-      v-else-if="degraded.length"
+      v-else-if="!isLoginPage && degraded.length"
       class="app__banner"
       type="warning"
       :closable="true"
@@ -316,6 +341,24 @@ onMounted(() => void checkHealth())
 }
 
 /* ------------------------------------------------------------ 服务状态 */
+.app__user {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding-right: var(--sp-3);
+  border-right: 1px solid var(--line-1);
+}
+
+.app__user-name {
+  font-size: var(--fs-sm);
+  color: var(--ink-800);
+}
+
+.app__user-role {
+  font-size: 11px;
+  color: var(--ink-400);
+}
+
 .app__status {
   display: flex;
   flex: 0 0 auto;

@@ -32,17 +32,9 @@ import {
   type JobStatusResponse,
 } from '@/api/admin'
 import PackagePanel from '@/components/admin/PackagePanel.vue'
-import {
-  formatTime,
-  getUserId,
-  getUserRole,
-  humanizeError,
-  isApiError,
-  setUserId,
-  setUserRole,
-  type ApiError,
-  type UserRole,
-} from '@/api/http'
+import { formatTime, humanizeError, isApiError, type ApiError } from '@/api/http'
+import { useAuthStore } from '@/stores/auth'
+import { useRouter } from 'vue-router'
 
 // ------------------------------------------------------------------ 健康检查
 
@@ -77,17 +69,21 @@ function healthTone(status: string): string {
   return status === 'degraded' ? 'warn' : 'error'
 }
 
-// ------------------------------------------------------------------ 身份设置
+// ------------------------------------------------------------------ 当前账号
 
-const identity = reactive({
-  userId: getUserId(),
-  role: getUserRole() as UserRole,
-})
+const auth = useAuthStore()
+const router = useRouter()
 
-function saveIdentity(): void {
-  setUserId(identity.userId)
-  setUserRole(identity.role)
-  ElMessage.success('身份已保存，后续请求将携带新的 X-User-Id / X-User-Role')
+const ROLE_LABELS: Record<string, string> = {
+  admin: '管理员',
+  engineer: '工程师',
+  operator: '操作岗',
+  guest: '访客',
+}
+
+async function doLogout(): Promise<void> {
+  await auth.logout()
+  await router.replace('/login')
 }
 
 // -------------------------------------------------------------------- 文档入库
@@ -216,7 +212,7 @@ const docOffset = ref(0)
 const docFilter = reactive({ q: '', status: '' })
 
 /** 删除是破坏性动作：后端只允许 admin（FR-11），前端同样先拦住 */
-const canDeleteDocs = computed(() => identity.role === 'admin')
+const canDeleteDocs = computed(() => auth.isAdmin)
 const deletingDocId = ref<number | null>(null)
 
 async function refreshDocuments(): Promise<void> {
@@ -412,27 +408,21 @@ onBeforeUnmount(stopPolling)
       <section class="panel">
         <div class="panel__head">
           <div class="panel__head-text">
-            <h2 class="panel__title">请求身份</h2>
+            <h2 class="panel__title">当前账号</h2>
             <p class="panel__desc">
-              接口文档 §1.3 透传，本期不做登录。角色会被透传到检索层做权限过滤（检索即鉴权），
-              本页与前端不做任何答案裁剪。
+              角色由账号决定并随会话 Cookie 下发；检索层按角色过滤可见文档（检索即鉴权），
+              管理页的写操作只有管理员能点、后端也会再校验一次。
             </p>
           </div>
         </div>
 
         <div class="panel__body">
-          <div class="row">
-            <el-input
-              v-model="identity.userId"
-              size="small"
-              class="row__field"
-              placeholder="X-User-Id，缺省 anonymous"
-            />
-            <el-select v-model="identity.role" size="small" class="row__field--sm">
-              <el-option label="engineer" value="engineer" />
-              <el-option label="admin" value="admin" />
-            </el-select>
-            <el-button size="small" type="primary" @click="saveIdentity">保存</el-button>
+          <div class="row row--account">
+            <span class="account__name">{{ auth.user?.username ?? '未登录' }}</span>
+            <el-tag size="small" effect="plain">
+              {{ ROLE_LABELS[auth.user?.role ?? 'guest'] }}
+            </el-tag>
+            <el-button size="small" text type="primary" @click="doLogout">退出登录</el-button>
           </div>
         </div>
       </section>
@@ -519,7 +509,7 @@ onBeforeUnmount(stopPolling)
             </el-select>
             <el-button size="small" type="primary" @click="searchDocuments">查询</el-button>
             <span v-if="!canDeleteDocs" class="note-inline">
-              当前身份 {{ identity.role }}：可查看，切换为 admin 才能删除
+              当前身份 {{ ROLE_LABELS[auth.user?.role ?? 'guest'] }}：可查看，切换为管理员才能删除
             </span>
           </div>
 
@@ -796,6 +786,16 @@ onBeforeUnmount(stopPolling)
   flex-wrap: wrap;
   gap: var(--sp-2);
   align-items: center;
+}
+
+.row--account {
+  gap: var(--sp-3);
+  align-items: center;
+}
+
+.account__name {
+  font-weight: 600;
+  color: var(--ink-900);
 }
 
 .row__field {

@@ -311,6 +311,11 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   }
 
   if (!response.ok) {
+    // 登录态失效：交给 main.ts 统一跳登录页（这里不直接改 location，
+    // 避免在 guard 的 /auth/me 探测里造成重定向循环）
+    if (response.status === 401 && !path.startsWith('/auth/')) {
+      window.dispatchEvent(new CustomEvent('smka:unauthorized'))
+    }
     throw await normalizeHttpError(response)
   }
 
