@@ -13,7 +13,9 @@
  */
 import { Refresh, UploadFilled } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+
+import { useAuthStore } from '@/stores/auth'
+import { onBeforeUnmount, onMounted, reactive, ref, computed } from 'vue'
 
 import {
   formatTime,
@@ -38,9 +40,15 @@ import {
   type ReceiptStatus,
 } from '@/api/packages'
 
+const auth = useAuthStore()
+const canManage = computed(() => auth.isAdmin)
+
 // ------------------------------------------------------------------ 状态
 
 const status = ref<PackageStatus | null>(null)
+
+/** 后端没有待切换时 pending 是空对象，不能当成"有待重启版本" */
+const hasPending = computed(() => Boolean(status.value?.pending?.package_id))
 const statusError = ref<ApiError | null>(null)
 const loading = ref(false)
 const history = ref<AuditRow[]>([])
@@ -312,10 +320,10 @@ onBeforeUnmount(stopPolling)
 
       <template v-else-if="status">
         <!-- 待重启生效：导入/回滚时索引目录被占用，启动流程会完成切换 -->
-        <div v-if="status.pending" class="note note--warn">
-          <p class="note__title">有版本待重启生效：{{ status.pending.version }}</p>
+        <div v-if="hasPending" class="note note--warn">
+          <p class="note__title">有版本待重启生效：{{ status.pending?.version }}</p>
           <p class="note__text">
-            索引目录被占用（{{ status.pending.reason || '服务正在运行' }}），切换已登记。
+            索引目录被占用（{{ status.pending?.reason || '服务正在运行' }}），切换已登记。
             重启后端后会自动应用；也可在停服后重新执行回滚。
           </p>
         </div>
@@ -451,7 +459,7 @@ onBeforeUnmount(stopPolling)
             />
             <el-switch v-model="form.activate" active-text="导入后立即激活" />
             <el-switch v-model="form.replace" active-text="允许覆盖同版本" />
-            <el-button type="primary" :loading="importing" :disabled="!file" @click="submitImport">
+            <el-button type="primary" :loading="importing" :disabled="!file || !canManage" @click="submitImport">
               开始导入
             </el-button>
           </div>
@@ -503,7 +511,7 @@ onBeforeUnmount(stopPolling)
                       size="small"
                       text
                       type="warning"
-                      :disabled="row.active"
+                      :disabled="row.active || !canManage"
                       :loading="rollingBack === row.package_id"
                     >
                       回滚到该版本
@@ -521,7 +529,7 @@ onBeforeUnmount(stopPolling)
                       size="small"
                       text
                       type="danger"
-                      :disabled="row.active"
+                      :disabled="row.active || !canManage"
                       :loading="uninstalling === row.package_id"
                     >
                       卸载

@@ -21,6 +21,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
+import { useAuthStore } from '@/stores/auth'
+
 import { formatTime, humanizeError, isApiError, type ApiError } from '@/api/http'
 import {
   ACTION_LABELS,
@@ -144,10 +146,16 @@ const allowedActions = computed(() => detail.value?.allowed_actions ?? [])
 const detailSettled = ref(false)
 
 /** 直接点击即执行的动作（reject / cancel 需要先填原因，单独成块） */
+const auth = useAuthStore()
+
 const directActions = computed(() =>
   allowedActions.value.filter(
     (action) =>
-      action !== 'reject' && action !== 'cancel' && !(action === 'settle' && detailSettled.value),
+      action !== 'reject' &&
+      action !== 'cancel' &&
+      !(action === 'settle' && detailSettled.value) &&
+      // 审批/结算需要管理员，非管理员不展示（后端也会 403）
+      !((action === 'approve' || action === 'settle') && !auth.isAdmin),
   ),
 )
 const canReject = computed(() => allowedActions.value.includes('reject'))

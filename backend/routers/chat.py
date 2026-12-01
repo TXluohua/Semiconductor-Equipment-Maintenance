@@ -195,6 +195,7 @@ async def health(verbose: bool = Query(default=False, description="返回组件�
 async def upload_image(
     file: UploadFile = File(..., description="图片文件，jpg / png / webp"),
     session_id: str | None = Form(default=None, description="关联会话，便于历史回看"),
+    user: AuthUser = Depends(require_user),
     service: Any = Depends(get_kb_service),
     trace_id: str = Depends(get_trace_id),
 ) -> ImageUploadResponse:

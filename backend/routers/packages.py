@@ -54,6 +54,7 @@ class AckRequest(BaseModel):
 
 @router.get("/admin/package", summary="当前知识包状态")
 async def package_status_endpoint(
+    user: AuthUser = Depends(require_user),
     service: Any = Depends(get_package_service),
     trace_id: str = Depends(get_trace_id),
 ) -> dict[str, Any]:
@@ -147,7 +148,7 @@ async def uninstall_endpoint(
 @router.get("/admin/package/receipts", summary="通告回执队列")
 async def receipts_endpoint(
     limit: int = Query(default=20, ge=1, le=100),
-    user: AuthUser = Depends(require_admin),
+    user: AuthUser = Depends(require_user),
     service: Any = Depends(get_package_service),
     trace_id: str = Depends(get_trace_id),
 ) -> dict[str, Any]:

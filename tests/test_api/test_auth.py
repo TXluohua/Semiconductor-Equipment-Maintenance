@@ -124,7 +124,13 @@ def test_login_me_logout(client: TestClient):
 
         assert client.post("/api/auth/logout").status_code == 204
         client.cookies.clear()
-        assert client.get("/api/auth/me").status_code == 401
+        # 单测环境默认 AUTH_ENFORCE=false（匿名可用），这里显式打开验证"退出即未登录"
+        settings = get_settings()
+        settings.auth_enforce = True
+        try:
+            assert client.get("/api/auth/me").status_code == 401
+        finally:
+            settings.auth_enforce = False
     finally:
         _cleanup_users(username)
 

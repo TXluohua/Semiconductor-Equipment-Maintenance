@@ -471,7 +471,12 @@ onBeforeUnmount(stopPolling)
             </div>
 
             <el-form-item>
-              <el-button type="primary" :loading="uploading" @click="submitDocument">
+              <el-button
+                type="primary"
+                :loading="uploading"
+                :disabled="!auth.isAdmin"
+                @click="submitDocument"
+              >
                 提交入库（异步）
               </el-button>
             </el-form-item>

@@ -153,28 +153,45 @@ def register_error_handlers(app: FastAPI) -> None:
 
 
 def get_current_user(request: Request) -> AuthUser | None:
-    """从签名 Cookie 解析当前用户；兼容请求头身份（可配置关闭）。"""
+    """只认登录 Cookie —— 请求头不是身份。
+
+    这一点很关键：前端每个请求都会带 X-User-Id / X-User-Role（历史兼容），
+    如果这里把请求头当身份，AUTH_ENFORCE=true 时任何请求都会变成"已登录"，
+    登录页就永远不会出现（实测踩过）。
+    """
 
     settings = get_settings()
     token = request.cookies.get(settings.auth_cookie_name)
-    user = user_from_payload(parse_token(token, settings=settings))
-    if user is not None:
-        return user
-    if settings.auth_allow_header:
-        role = request.headers.get("X-User-Role")
-        uid = request.headers.get("X-User-Id")
-        if role or uid:
-            return AuthUser(user_id=0, username=uid or "header-user", role=(role or "engineer").lower())
+    return user_from_payload(parse_token(token, settings=settings))
+
+
+def get_compat_user(request: Request) -> AuthUser | None:
+    """兼容身份：只在 AUTH_ENFORCE=false 时用于联调/旧客户端。"""
+
+    settings = get_settings()
+    if not settings.auth_allow_header:
+        return None
+    role = request.headers.get("X-User-Role")
+    uid = request.headers.get("X-User-Id")
+    if role or uid:
+        return AuthUser(user_id=0, username=uid or "header-user", role=(role or "engineer").lower())
     return None
 
 
-def require_user(user: AuthUser | None = Depends(get_current_user)) -> AuthUser:
-    """要求已登录；`AUTH_ENFORCE=false` 时退化为匿名（联调/旧客户端）。"""
+def require_user(
+    request: Request,
+    user: AuthUser | None = Depends(get_current_user),
+) -> AuthUser:
+    """要求已登录。
+
+    `AUTH_ENFORCE=false` 时允许退回请求头身份（联调/旧客户端），
+    生产默认 true：没有 Cookie 就是 401。
+    """
 
     if user is not None:
         return user
     if not get_settings().auth_enforce:
-        return AuthUser(user_id=0, username="anonymous", role="engineer")
+        return get_compat_user(request) or AuthUser(user_id=0, username="anonymous", role="engineer")
     raise ApiError(401, "UNAUTHORIZED", "请先登录：POST /api/auth/login")
 
 
@@ -352,11 +369,14 @@ def register_routers() -> APIRouter:
 
     api_router.include_router(auth.router)
     api_router.include_router(chat.router)
-    api_router.include_router(admin.router)
-    api_router.include_router(packages.router)
-    api_router.include_router(plans.router)
-    api_router.include_router(parts.router)
-    api_router.include_router(training.router)
+    # 业务路由统一要求登录：读接口也不能匿名（否则知识库之外的业务数据裸奔）。
+    # 写操作再各自叠加 require_admin。
+    guarded = [Depends(require_user)]
+    api_router.include_router(admin.router, dependencies=guarded)
+    api_router.include_router(packages.router, dependencies=guarded)
+    api_router.include_router(plans.router, dependencies=guarded)
+    api_router.include_router(parts.router, dependencies=guarded)
+    api_router.include_router(training.router, dependencies=guarded)
     return api_router
 
 
@@ -366,6 +386,7 @@ __all__ = [
     "ApiError",
     "api_router",
     "get_chat_service",
+    "get_compat_user",
     "get_current_user",
     "get_kb_service",
     "get_package_service",

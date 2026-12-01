@@ -16,7 +16,7 @@ from sqlalchemy import select
 from .. import db
 from ..security.auth import AuthUser, create_token, password_fingerprint, verify_password
 from ..setting import get_settings
-from . import ApiError, get_current_user
+from . import ApiError, get_current_user, require_user
 
 router = APIRouter(tags=["登录"])
 
@@ -74,10 +74,8 @@ async def login(payload: LoginRequest, response: Response) -> dict[str, Any]:
 
 
 @router.get("/auth/me", summary="当前登录用户")
-async def me(user: AuthUser | None = Depends(get_current_user)) -> dict[str, Any]:
+async def me(user: AuthUser = Depends(require_user)) -> dict[str, Any]:
     settings = get_settings()
-    if user is None:
-        raise ApiError(401, "UNAUTHORIZED", "未登录")
     return {
         "user_id": user.user_id,
         "username": user.username,

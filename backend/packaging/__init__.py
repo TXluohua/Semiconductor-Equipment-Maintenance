@@ -36,6 +36,7 @@ from .installer import (
     installed_versions,
     package_status,
     pending_activation,
+    read_audit,
     rollback_to,
     verify_binding,
 )
@@ -70,6 +71,7 @@ __all__ = [
     "installed_versions",
     "package_status",
     "pending_activation",
+    "read_audit",
     "rollback_to",
     "sha256_file",
     "sign_manifest",
