@@ -20,6 +20,7 @@ from typing import Any
 from .. import db
 from ..packaging import (
     PackageError,
+    ack_notice,
     install_package,
     package_status,
     read_audit,
@@ -105,6 +106,7 @@ async def install(
     activate: bool = False,
     replace: bool = False,
     operator: str = "",
+    scope_devices: list[str] | None = None,
     trace_id: str = "",
 ) -> dict[str, Any]:
     """同步安装（CLI 与测试用）；接口层走 start_install 的 job。"""
@@ -118,6 +120,7 @@ async def install(
             activate=activate,
             replace=replace,
             operator=operator,
+            scope_devices=scope_devices,
         )
     except PackageError as exc:
         raise ServiceError(
@@ -139,11 +142,17 @@ async def install(
     return result
 
 
-async def rollback(version: str, *, operator: str = "", trace_id: str = "") -> dict[str, Any]:
-    """回滚到指定版本（包 ID 或版本号）。"""
+async def rollback(
+    version: str,
+    *,
+    operator: str = "",
+    scope_devices: list[str] | None = None,
+    trace_id: str = "",
+) -> dict[str, Any]:
+    """回滚/灰度切换到指定版本（包 ID 或版本号）。"""
 
     try:
-        result = rollback_to(version, operator=operator)
+        result = rollback_to(version, operator=operator, scope_devices=scope_devices)
     except PackageError as exc:
         raise ServiceError(
             404 if exc.code == "PACKAGE_NOT_FOUND" else 400,
@@ -159,6 +168,34 @@ async def rollback(version: str, *, operator: str = "", trace_id: str = "") -> d
             "previous_version": result.get("previous_version"),
             "operator": operator,
             "status": "ok",
+            "detail": f"scope={scope_devices or 'all'}",
+        }
+    )
+    return result
+
+
+async def acknowledge(
+    *, operator: str = "", note: str = "", trace_id: str = ""
+) -> dict[str, Any]:
+    """确认「已知悉」安全通告。"""
+
+    try:
+        result = ack_notice(operator=operator, note=note)
+    except PackageError as exc:
+        raise ServiceError(
+            404 if exc.code == "PACKAGE_NOT_FOUND" else 400,
+            exc.code,
+            exc.message,
+            exc.detail or None,
+        ) from exc
+    await _write_db_audit(
+        {
+            "action": "notice_ack",
+            "package_id": "",
+            "version": str(result.get("version") or ""),
+            "operator": operator,
+            "status": "ok",
+            "detail": note,
         }
     )
     return result
@@ -203,13 +240,25 @@ async def history(*, limit: int = 50, trace_id: str = "") -> list[dict[str, Any]
 # --------------------------------------------------------------------------- #
 
 
-async def _run_install(job: InstallJob, raw: bytes, *, activate: bool, replace: bool, operator: str) -> None:
+async def _run_install(
+    job: InstallJob,
+    raw: bytes,
+    *,
+    activate: bool,
+    replace: bool,
+    operator: str,
+    scope_devices: list[str] | None = None,
+) -> None:
     job.status, job.progress, job.message = "running", 0.1, "校验签名与文件哈希…"
     try:
         job.message = "构建索引（这一步最慢）…"
         job.progress = 0.35
         result = await install_package(
-            raw, activate=activate, replace=replace, operator=operator
+            raw,
+            activate=activate,
+            replace=replace,
+            operator=operator,
+            scope_devices=scope_devices,
         )
         job.status, job.progress, job.message = "succeeded", 1.0, "导入完成"
         job.result = result
@@ -241,6 +290,7 @@ async def start_install(
     activate: bool = False,
     replace: bool = False,
     operator: str = "",
+    scope_devices: list[str] | None = None,
     trace_id: str = "",
 ) -> str:
     """提交导入任务，返回 job_id。"""
@@ -255,7 +305,14 @@ async def start_install(
     _JOBS[job.job_id] = job
     _prune()
     asyncio.create_task(  # noqa: RUF006 - 任务句柄由 job 表持有
-        _run_install(job, raw, activate=activate, replace=replace, operator=operator)
+        _run_install(
+            job,
+            raw,
+            activate=activate,
+            replace=replace,
+            operator=operator,
+            scope_devices=scope_devices,
+        )
     )
     return job.job_id
 

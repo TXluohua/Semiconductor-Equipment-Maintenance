@@ -31,6 +31,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import zipfile
 from datetime import datetime, timezone
@@ -166,8 +167,10 @@ async def install_package(
     replace: bool = False,
     build_index: bool = True,
     settings: Settings | None = None,
+    index_devices: list[str] | None = None,
+    scope_devices: list[str] | None = None,
 ) -> dict[str, Any]:
-    """校验并安装一个知识包；可选立即激活。"""
+    """校验并安装一个知识包；可选立即激活（可按设备型号灰度）。"""
 
     settings = settings or get_settings()
     operator = _operator(operator)
@@ -211,8 +214,16 @@ async def install_package(
             (staging / CHANGELOG_NAME).write_text(verified.changelog, encoding="utf-8")
 
         chunks = 0
+        indexed_docs = 0
+        skipped_docs = 0
         if build_index:
-            chunks = await _build_index(staging / "docs", staging / "index", manifest, settings)
+            chunks, indexed_docs, skipped_docs = await _build_index(
+                staging / "docs",
+                staging / "index",
+                manifest,
+                settings,
+                device_models=index_devices,
+            )
 
         _write_json(
             staging / "install.json",
@@ -222,6 +233,8 @@ async def install_package(
                 "installed_at": _now(),
                 "operator": operator,
                 "chunks": chunks,
+                "indexed_docs": indexed_docs,
+                "skipped_docs": skipped_docs,
                 "signature_verified": verified.signature_verified,
             },
         )
@@ -250,6 +263,9 @@ async def install_package(
         "package_id": manifest.package_id,
         "version": manifest.version,
         "chunks": chunks,
+        "indexed_docs": indexed_docs,
+        "skipped_docs": skipped_docs,
+        "severity": manifest.severity,
         "signature_verified": verified.signature_verified,
         "activated": False,
     }
@@ -260,10 +276,49 @@ async def install_package(
                 operator=operator,
                 settings=settings,
                 defer_on_lock=True,
+                scope_devices=scope_devices,
             )
         )
         result["activated"] = True
     return result
+
+
+def _doc_device_model(path: Path) -> str:
+    """从文档 front-matter 读 `device_model`；读不到返回空串（PDF 等无 front-matter）。
+
+    只读文件头 4KB：front-matter 一定在开头，没必要整篇读。
+    """
+
+    if path.suffix.lower() not in {".md", ".markdown", ".txt"}:
+        return ""
+    try:
+        head = path.read_text(encoding="utf-8", errors="ignore")[:4096]
+    except OSError:
+        return ""
+    match = re.match(r"^---\s*\n(.*?)\n---", head, re.S)
+    if not match:
+        return ""
+    field = re.search(r"^device_model:\s*(.+)$", match.group(1), re.M)
+    return field.group(1).strip().strip("\"'") if field else ""
+
+
+def _doc_applies(path: Path, devices: list[str]) -> bool:
+    """该文档是否要进本机索引（多机型配置矩阵）。
+
+    规则：
+    - 没有指定本机机型 → 全部索引（单机型/未配置场景，保持旧行为）；
+    - 文档没有 device_model（PDF、通用说明）→ 索引；
+    - device_model 为「通用」→ 索引；
+    - 其余按型号精确匹配（大小写不敏感）。
+    """
+
+    if not devices:
+        return True
+    device = _doc_device_model(path)
+    if not device or device in {"通用", "通用件"}:
+        return True
+    allowed = {item.strip().lower() for item in devices if item.strip()}
+    return device.lower() in allowed
 
 
 async def _build_index(
@@ -271,10 +326,16 @@ async def _build_index(
     index_dir: Path,
     manifest: PackageManifest,
     settings: Settings,
-) -> int:
-    """在指定目录构建索引（不触碰当前生效索引）。"""
+    *,
+    device_models: list[str] | None = None,
+) -> tuple[int, int, int]:
+    """在指定目录构建索引（不触碰当前生效索引）。
+
+    返回 (切片数, 实际入库文档数, 因机型不匹配跳过的文档数)。
+    """
 
     index_dir.mkdir(parents=True, exist_ok=True)
+    devices = [item for item in (device_models if device_models is not None else settings.device_models) if item]
     store = await create_store_at(
         index_dir,
         settings=settings,
@@ -285,11 +346,18 @@ async def _build_index(
         },
     )
     total = 0
+    indexed = 0
+    skipped = 0
     docs = sorted(path for path in docs_dir.rglob("*") if path.is_file())
     for path in docs:
+        if not _doc_applies(path, devices):
+            skipped += 1
+            logger.info("机型不匹配，跳过文档：%s（本机 %s）", path.name, devices)
+            continue
         _parsed, chunks = await asyncio.to_thread(ingest_path, path)
         total += await store.add_chunks(chunks)
-    return total
+        indexed += 1
+    return total, indexed, skipped
 
 
 def activate_version(
@@ -298,6 +366,7 @@ def activate_version(
     operator: str = "",
     settings: Settings | None = None,
     defer_on_lock: bool = False,
+    scope_devices: list[str] | None = None,
 ) -> dict[str, Any]:
     """切换到指定版本（回滚与升级共用这条路径）。"""
 
@@ -321,6 +390,20 @@ def activate_version(
             "activated_at": current.get("activated_at", ""),
             "unchanged": True,
         }
+
+    # 灰度发布：本机必须在本次激活范围内。
+    # 范围是「哪批机器可以用这个版本」，与 manifest 的 applicable_devices（包适不适合这台机）
+    # 是两件事：前者是发布节奏，后者是型号适配。
+    scope = [item.strip() for item in (scope_devices or []) if item.strip()]
+    local_devices = [item.strip() for item in (settings.device_models or []) if item.strip()]
+    if scope and local_devices:
+        allowed = {item.lower() for item in scope}
+        if not any(item.lower() in allowed for item in local_devices):
+            raise PackageError(
+                "PACKAGE_SCOPE_MISMATCH",
+                f"本次激活范围为 {scope}，本机为 {local_devices}，不在灰度批次内",
+                {"scope": scope, "local": local_devices},
+            )
 
     target_index = target / "index"
     if not target_index.exists():
@@ -372,6 +455,7 @@ def activate_version(
             "请停止服务后重试，或重启服务让启动流程完成激活。",
         ) from exc
 
+    severity = str(manifest.get("severity") or "normal")
     _write_json(
         active_file,
         {
@@ -379,6 +463,16 @@ def activate_version(
             "version": manifest.get("version"),
             "content_hash": manifest.get("content_hash"),
             "applicable_devices": manifest.get("applicable_devices") or [],
+            # 灰度批次：空列表表示所有机器
+            "scope": {"device_models": scope},
+            # 变更通告：安全类更新必须确认「已知悉」
+            "notice": {
+                "severity": severity,
+                "text": str(manifest.get("notice") or ""),
+                "acknowledged": severity != "security",
+                "acknowledged_at": "",
+                "acknowledged_by": "",
+            },
             "activated_at": _now(),
             "operator": operator,
             "previous_package_id": current.get("package_id") or "",
@@ -403,6 +497,58 @@ def activate_version(
         "active_version": manifest.get("version"),
         "previous_version": current.get("version") or "",
         "activated_at": _now(),
+        "scope": scope,
+        "notice_pending": severity == "security",
+    }
+
+
+def ack_notice(
+    *,
+    operator: str = "",
+    settings: Settings | None = None,
+    note: str = "",
+) -> dict[str, Any]:
+    """确认「已知悉」安全通告（写回 active.json 并留审计）。
+
+    为什么不是点一下就行：安全类变更的告知是有责任含义的，
+    所以要记录「谁、什么时候、对哪一版」确认过，而不是只置一个布尔值。
+    """
+
+    settings = settings or get_settings()
+    operator = _operator(operator)
+    active_file = _active_file(settings)
+    active = _read_json(active_file)
+    if not active:
+        raise PackageError("PACKAGE_NOT_FOUND", "当前没有激活的知识包，无需确认")
+    notice = dict(active.get("notice") or {})
+    if notice.get("severity") != "security":
+        return {"acknowledged": True, "already": True, "version": active.get("version")}
+    notice.update(
+        {
+            "acknowledged": True,
+            "acknowledged_at": _now(),
+            "acknowledged_by": operator,
+            "note": note,
+        }
+    )
+    active["notice"] = notice
+    _write_json(active_file, active)
+    _audit(
+        settings,
+        {
+            "action": "notice_ack",
+            "package_id": active.get("package_id"),
+            "version": active.get("version"),
+            "operator": operator,
+            "status": "ok",
+            "detail": note[:200],
+        },
+    )
+    return {
+        "acknowledged": True,
+        "version": active.get("version"),
+        "acknowledged_at": notice.get("acknowledged_at"),
+        "acknowledged_by": operator,
     }
 
 
@@ -496,6 +642,7 @@ def rollback_to(
     operator: str = "",
     settings: Settings | None = None,
     defer_on_lock: bool = True,
+    scope_devices: list[str] | None = None,
 ) -> dict[str, Any]:
     """回滚到指定版本（语义化包装，便于审计区分）。
 
@@ -504,7 +651,11 @@ def rollback_to(
     """
 
     return activate_version(
-        identifier, operator=operator, settings=settings, defer_on_lock=defer_on_lock
+        identifier,
+        operator=operator,
+        settings=settings,
+        defer_on_lock=defer_on_lock,
+        scope_devices=scope_devices,
     )
 
 
@@ -571,7 +722,17 @@ def verify_binding(settings: Settings | None = None) -> dict[str, Any]:
             "请重新执行激活（或重装该包）。",
         )
 
+    scope_devices = (active.get("scope") or {}).get("device_models") or []
     targets = [item for item in (settings.device_models or []) if item]
+    if scope_devices and targets:
+        allowed_scope = {str(item).strip().lower() for item in scope_devices}
+        if not any(item.strip().lower() in allowed_scope for item in targets):
+            raise PackageError(
+                "PACKAGE_SCOPE_MISMATCH",
+                f"当前激活的包属于灰度批次 {scope_devices}，本机为 {targets}",
+                {"scope": scope_devices, "local": targets},
+            )
+
     applicable = active.get("applicable_devices") or []
     if applicable and targets:
         allowed = {item.strip().lower() for item in applicable}
@@ -590,7 +751,9 @@ def verify_binding(settings: Settings | None = None) -> dict[str, Any]:
             "activated_at": active.get("activated_at", ""),
             "operator": active.get("operator", ""),
             "content_hash": active.get("content_hash", ""),
+            "scope": active.get("scope") or {"device_models": []},
         },
+        "notice": active.get("notice") or {"severity": "normal"},
         "index": {
             "n_chunks": manifest.get("n_chunks", 0),
             "provider": manifest.get("provider", ""),
@@ -613,6 +776,7 @@ def package_status(settings: Settings | None = None) -> dict[str, Any]:
         "package_strict": bool(settings.package_strict),
         "device_models": list(settings.device_models or []),
         "binding": binding,
+        "notice": binding.get("notice") if binding.get("managed") else None,
         "pending": pending_activation(settings),
         "installed": installed_versions(settings),
     }

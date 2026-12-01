@@ -189,3 +189,43 @@ if __name__ == "__main__":  # pragma: no cover - 无 pytest 时的兜底运行�
             print(f"PASS {name}")
     print(f"\n{len(cases) - failures}/{len(cases)} passed")
     raise SystemExit(1 if failures else 0)
+
+# --------------------------------------------------------------------------- #
+# 页眉页脚清洗的边界（实测缺陷回归）
+# --------------------------------------------------------------------------- #
+
+
+def test_single_page_document_keeps_all_lines(tmp_path):
+    """只有一页正文的文档：不能因为「第一页是空的」就把正文全删掉。
+
+    缺陷背景：`<!-- page: 1 -->` 前面天然有一个空页，若把空页算进分母，
+    单页文档就变成 1/2 = 50% 「跨页重复」，正文每一行都被删，最终 0 个切片。
+    """
+
+    from backend.rag.ingest import ingest_path
+
+    doc = tmp_path / "single.md"
+    doc.write_text(
+        "---\ndoc_title: 单页手册\nversion: V1.0\ncategory: 设备维护\ndevice_model: 通用\n---\n\n"
+        "<!-- page: 1 -->\n\n## 1.1 检查\n\n每 4000 运行小时检查一次气体管路，发现泄漏须立即更换密封件。\n",
+        encoding="utf-8",
+    )
+    _parsed, chunks = ingest_path(doc)
+    assert chunks, "单页文档必须能切出切片"
+    assert all(chunk.page == 1 for chunk in chunks)
+
+
+def test_repeated_header_across_pages_is_removed():
+    """两页以上时，真正重复的页眉仍然要删掉。"""
+
+    from backend.rag.ingest import strip_repeated_lines
+
+    pages = [
+        ["某某公司内部资料", "第一页正文 A", "第二行 A"],
+        ["某某公司内部资料", "第二页正文 B", "第二行 B"],
+    ]
+    cleaned = strip_repeated_lines(pages)
+    assert all("某某公司内部资料" not in page for page in cleaned)
+    assert "第一页正文 A" in cleaned[0]
+    assert "第二页正文 B" in cleaned[1]
+

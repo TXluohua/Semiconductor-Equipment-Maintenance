@@ -279,6 +279,7 @@ _PACKAGE_SERVICE_API = (
     "history",
     "start_install",
     "get_job",
+    "acknowledge",
 )
 
 

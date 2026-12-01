@@ -48,6 +48,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--min-app-version", default="", help="要求的最低应用版本")
     parser.add_argument("--summary", default="", help="变更摘要（一行）")
+    parser.add_argument(
+        "--severity",
+        default="normal",
+        choices=["normal", "security"],
+        help="变更级别；security 表示安全类更新，客户导入后必须确认「已知悉」",
+    )
+    parser.add_argument("--notice", default="", help="安全通告正文（severity=security 时必填）")
     parser.add_argument("--changelog", default="", help="变更说明文件（markdown）")
     return parser
 
@@ -64,6 +71,8 @@ def main(argv: list[str] | None = None) -> int:
             min_app_version=args.min_app_version,
             summary=args.summary,
             changelog=args.changelog or None,
+            severity=args.severity,
+            notice=args.notice,
         )
     except PackageError as exc:
         print(f"失败[{exc.code}]：{exc.message}")
@@ -78,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  版本       : {manifest.version}")
     print(f"  文档数     : {manifest.document_count}")
     print(f"  适用设备   : {', '.join(manifest.applicable_devices) or '不限'}")
+    print(f"  变更级别   : {manifest.severity}")
     print(f"  内容哈希   : {manifest.content_hash}")
     print(f"  zip        : {result.path}")
     print(f"  zip sha256 : {result.zip_sha256}")

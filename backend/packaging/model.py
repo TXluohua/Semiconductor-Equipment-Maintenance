@@ -18,7 +18,7 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -74,6 +74,10 @@ class PackageManifest(BaseModel):
     min_app_version: str = ""
     #: 变更说明摘要（完整说明在 CHANGELOG.md）
     summary: str = ""
+    #: 变更级别：normal 普通更新 / security 安全类（导入后必须确认「已知悉」）
+    severity: Literal["normal", "security"] = "normal"
+    #: 安全通告正文（severity=security 时展示给客户管理员，确认后留痕）
+    notice: str = ""
     files: list[FileEntry] = Field(default_factory=list)
 
     @field_validator("version")
@@ -144,6 +148,8 @@ def build_manifest(
     applicable_devices: list[str] | None = None,
     min_app_version: str = "",
     summary: str = "",
+    severity: str = "normal",
+    notice: str = "",
 ) -> PackageManifest:
     """由文件清单组装 manifest（纯函数，方便测试）。"""
 
@@ -157,6 +163,8 @@ def build_manifest(
         applicable_devices=[item.strip() for item in (applicable_devices or []) if item.strip()],
         min_app_version=min_app_version,
         summary=summary,
+        severity=severity if severity in ("normal", "security") else "normal",
+        notice=notice,
         files=ordered,
     )
 

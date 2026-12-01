@@ -91,6 +91,8 @@ def build_package(
     min_app_version: str = "",
     summary: str = "",
     changelog: str | Path | None = None,
+    severity: str = "normal",
+    notice: str = "",
 ) -> BuildResult:
     """打包并签名，返回产物信息。
 
@@ -123,6 +125,8 @@ def build_package(
         applicable_devices=list(applicable_devices or []),
         min_app_version=min_app_version,
         summary=summary,
+        severity=severity,
+        notice=notice,
     )
     manifest_bytes = canonical_bytes(manifest.model_dump())
     signature = sign_manifest(manifest_bytes, private_key)

@@ -227,16 +227,28 @@ def clean_text(text: str) -> str:
 def strip_repeated_lines(
     pages: Sequence[Sequence[str]], threshold: float = 0.5
 ) -> list[list[str]]:
-    """删除跨页重复的页眉/页脚（出现页数占比 >= threshold 的行）。"""
+    """删除跨页重复的页眉/页脚（在**非空页**中出现占比 >= threshold，且至少出现 2 次）。
 
-    if len(pages) < 2:
-        return [list(p) for p in pages]
+    两个边界条件都是踩过坑之后加的：
+
+    1. **分母只算非空页**：`<!-- page: 1 -->` 标记前面的第一页天然是空的。
+       若把空页也算进分母，一份单页文档就会变成"1/2 = 50%"，正文每一行都被判成
+       "跨页重复"删掉 —— 实测表现是「元数据完整率 0%、没有切片」。
+    2. **至少出现 2 次**：只出现一次的行不可能是"重复行"，这条兜底让
+       两页文档里各自唯一的正文不会被误删。
+    """
+
+    effective = [page for page in pages if any(line.strip() for line in page)]
+    if len(effective) < 2:
+        return [list(page) for page in pages]
     counts: dict[str, int] = {}
-    for page_lines in pages:
+    for page_lines in effective:
         for line in {ln.strip() for ln in page_lines if ln.strip()}:
             counts[line] = counts.get(line, 0) + 1
     repeated = {
-        ln for ln, c in counts.items() if c / len(pages) >= threshold and len(ln) <= 60
+        line
+        for line, count in counts.items()
+        if count >= 2 and count / len(effective) >= threshold and len(line) <= 60
     }
     if repeated:
         logger.debug("清洗：删除 %d 条跨页重复行", len(repeated))

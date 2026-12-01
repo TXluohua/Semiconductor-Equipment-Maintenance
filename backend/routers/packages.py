@@ -18,13 +18,24 @@ router = APIRouter(tags=["知识包"])
 
 
 class RollbackRequest(BaseModel):
-    """回滚请求。"""
+    """回滚/灰度切换请求。"""
 
     version: str = Field(
         min_length=1,
         description="目标版本：包 ID（pkg-xxxx）或版本号（如 2026.11.1）",
     )
     operator: str = Field(default="", description="操作人（审计用）")
+    scope_devices: list[str] = Field(
+        default_factory=list,
+        description="灰度批次：只在这些设备型号上激活；留空表示全部机型",
+    )
+
+
+class AckRequest(BaseModel):
+    """确认安全通告。"""
+
+    operator: str = Field(default="", description="操作人（审计用）")
+    note: str = Field(default="", max_length=500, description="确认备注")
 
 
 @router.get("/admin/package", summary="当前知识包状态")
@@ -47,6 +58,10 @@ async def import_package_endpoint(
     activate: bool = Form(default=True, description="导入后是否立即生效"),
     replace: bool = Form(default=False, description="同包已存在时是否覆盖"),
     operator: str = Form(default="", description="操作人（审计用）"),
+    scope_devices: str = Form(
+        default="",
+        description="灰度批次：只在这些设备型号上激活，逗号分隔；留空=全部",
+    ),
     service: Any = Depends(get_package_service),
     trace_id: str = Depends(get_trace_id),
 ) -> dict[str, str]:
@@ -54,8 +69,14 @@ async def import_package_endpoint(
 
     if not str(getattr(file, "filename", "")).lower().endswith(".zip"):
         raise ApiError(415, "UNSUPPORTED_PACKAGE_TYPE", "知识包必须是 .zip 文件")
+    scope = [item.strip() for item in scope_devices.split(",") if item.strip()]
     job_id = await service.start_install(
-        file, activate=activate, replace=replace, operator=operator, trace_id=trace_id
+        file,
+        activate=activate,
+        replace=replace,
+        operator=operator,
+        scope_devices=scope,
+        trace_id=trace_id,
     )
     return {"job_id": job_id, "status": "pending"}
 
@@ -79,7 +100,25 @@ async def rollback_endpoint(
 ) -> dict[str, Any]:
     """切回历史版本；底层是索引目录切换，秒级完成（服务运行时可能需重启）。"""
 
-    return await service.rollback(payload.version, operator=payload.operator, trace_id=trace_id)
+    return await service.rollback(
+        payload.version,
+        operator=payload.operator,
+        scope_devices=payload.scope_devices,
+        trace_id=trace_id,
+    )
+
+
+@router.post("/admin/package/ack", summary="确认安全通告（已知悉）")
+async def ack_endpoint(
+    payload: AckRequest,
+    service: Any = Depends(get_package_service),
+    trace_id: str = Depends(get_trace_id),
+) -> dict[str, Any]:
+    """安全类更新导入后，管理员点「已知悉」：写回 active.json 并留审计。"""
+
+    return await service.acknowledge(
+        operator=payload.operator, note=payload.note, trace_id=trace_id
+    )
 
 
 @router.get("/admin/package/history", summary="安装与回滚审计")

@@ -44,6 +44,7 @@ backend/config/package_public.pem
 # 打包产物与本地安装的包不入库
 dist/
 m1-acceptance-*/
+m2-acceptance-*/
 
 # ---- 测试与分词缓存 ----
 pytest-of-*/

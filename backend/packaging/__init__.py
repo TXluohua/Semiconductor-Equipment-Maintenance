@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from .builder import build_package
 from .installer import (
+    ack_notice,
     activate_version,
     apply_pending_activation,
     install_package,
@@ -42,8 +43,10 @@ from .model import (
     SIGNATURE_NAME,
     PackageError,
     PackageManifest,
+    sha256_file,
 )
 from .signing import generate_keypair, sign_manifest, verify_signature
+from .sync import fetch_index, sync_package, sync_package_async
 from .verifier import verify_package, verify_package_file
 
 __all__ = [
@@ -51,16 +54,21 @@ __all__ = [
     "SIGNATURE_NAME",
     "PackageError",
     "PackageManifest",
+    "ack_notice",
     "activate_version",
     "apply_pending_activation",
     "build_package",
+    "fetch_index",
     "generate_keypair",
     "install_package",
     "installed_versions",
     "package_status",
     "pending_activation",
     "rollback_to",
+    "sha256_file",
     "sign_manifest",
+    "sync_package",
+    "sync_package_async",
     "verify_binding",
     "verify_package",
     "verify_package_file",

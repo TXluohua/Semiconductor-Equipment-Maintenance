@@ -83,7 +83,7 @@ def env(tmp_path: Path):
     return {"settings": settings, "docs": docs, "keys": keys, "tmp": tmp_path}
 
 
-def _build(env, *, version="2026.11.1", docs=None, devices=("Etcher-A",)):
+def _build(env, *, version="2026.11.1", docs=None, devices=("Etcher-A",), **kwargs):
     return build_package(
         docs or env["docs"],
         env["tmp"] / "dist",
@@ -91,6 +91,7 @@ def _build(env, *, version="2026.11.1", docs=None, devices=("Etcher-A",)):
         private_key=env["keys"] / "private.pem",
         applicable_devices=list(devices),
         summary="测试包",
+        **kwargs,
     )
 
 
@@ -357,4 +358,174 @@ def test_deferred_activation_when_index_locked(env, monkeypatch):
     assert applied is not None
     assert package_status(settings)["binding"]["active"]["version"] == "2026.11.2"
     assert pending_activation(settings) == {}
+
+# --------------------------------------------------------------------------- #
+# M2：多机型矩阵 / 灰度范围 / 安全通告
+# --------------------------------------------------------------------------- #
+
+
+def test_device_matrix_indexes_only_applicable_docs(env):
+    """本机 Etcher-A：只索引 Etcher-A 与通用文档，CVD 文档跳过并计数。"""
+
+    docs = env["tmp"] / "docs_multi"
+    import shutil
+
+    shutil.copytree(env["docs"], docs)
+    (docs / "cvd.md").write_text(
+        _DOC_TEMPLATE.replace("刻蚀设备维护手册", "CVD 工艺规范").replace(
+            "device_model: Etcher-A", "device_model: CVD-200"
+        ).replace("## 1.1", "## 3.1"),
+        encoding="utf-8",
+    )
+
+    result = _build(env, docs=docs)
+    outcome = asyncio.run(
+        install_package(
+            result.path,
+            settings=env["settings"],
+            activate=True,
+            index_devices=["Etcher-A"],
+        )
+    )
+    assert outcome["indexed_docs"] == 2
+    assert outcome["skipped_docs"] == 1
+    # 索引里只有 2 篇的切片
+    manifest = json.loads(
+        (Path(env["settings"].chroma_dir) / MANIFEST_NAME).read_text(encoding="utf-8")
+    )
+    assert "CVD 工艺规范" not in (manifest.get("documents") or [])
+
+
+def test_activation_scope_rejects_out_of_batch_machine(env):
+    settings = env["settings"]  # 本机 Etcher-A
+    result = _build(env)
+    asyncio.run(install_package(result.path, settings=settings))
+    with pytest.raises(PackageError) as info:
+        from backend.packaging import activate_version
+
+        activate_version(result.manifest.package_id, settings=settings, scope_devices=["CVD-200"])
+    assert info.value.code == "PACKAGE_SCOPE_MISMATCH"
+
+
+def test_activation_scope_allows_in_batch_and_is_bound(env):
+    from backend.packaging import activate_version
+
+    settings = env["settings"]
+    result = _build(env)
+    asyncio.run(install_package(result.path, settings=settings))
+    out = activate_version(
+        result.manifest.package_id, settings=settings, scope_devices=["Etcher-A", "CVD-200"]
+    )
+    assert out["scope"] == ["Etcher-A", "CVD-200"]
+    binding = verify_binding(settings)
+    assert binding["ok"] is True
+    assert binding["active"]["scope"]["device_models"] == ["Etcher-A", "CVD-200"]
+
+    # 篡改批次 → 绑定自检必须发现
+    active_file = Path(settings.package_dir) / "active.json"
+    payload = json.loads(active_file.read_text(encoding="utf-8"))
+    payload["scope"] = {"device_models": ["CVD-200"]}
+    active_file.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(PackageError) as info:
+        verify_binding(settings)
+    assert info.value.code == "PACKAGE_SCOPE_MISMATCH"
+
+
+def test_security_notice_requires_acknowledgement(env):
+    from backend.packaging import ack_notice
+
+    settings = env["settings"]
+    result = _build(
+        env,
+        severity="security",
+        notice="安全作业标准 V1.1 已更新，涉及上锁挂牌顺序，请全体人员知悉。",
+    )
+    asyncio.run(install_package(result.path, settings=settings, activate=True))
+
+    status = package_status(settings)
+    notice = status["notice"]
+    assert notice["severity"] == "security"
+    assert notice["acknowledged"] is False
+    assert "上锁挂牌" in notice["text"]
+
+    ack = ack_notice(operator="alice", settings=settings, note="已转达班组")
+    assert ack["acknowledged"] is True and ack["acknowledged_by"] == "alice"
+
+    status = package_status(settings)
+    assert status["notice"]["acknowledged"] is True
+    assert status["notice"]["acknowledged_by"] == "alice"
+
+    audit = Path(settings.package_dir) / "audit.jsonl"
+    rows = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines() if line]
+    assert any(row["action"] == "notice_ack" for row in rows)
+
+
+def test_normal_package_needs_no_acknowledgement(env):
+    settings = env["settings"]
+    result = _build(env)
+    asyncio.run(install_package(result.path, settings=settings, activate=True))
+    status = package_status(settings)
+    assert status["notice"]["severity"] == "normal"
+    assert status["notice"]["acknowledged"] is True
+
+def _publish(source: Path, package, version: str, *, sha: str | None = None) -> None:
+    """把包放进发布源目录并写 latest.json。"""
+
+    import shutil
+
+    from backend.packaging import sha256_file
+
+    source.mkdir(parents=True, exist_ok=True)
+    target = source / package.path.name
+    shutil.copy(package.path, target)
+    payload = {
+        "schema_version": "1.0",
+        "latest": {
+            "version": version,
+            "file": package.path.name,
+            "sha256": sha or sha256_file(target),
+        },
+    }
+    (source / "latest.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
+def test_sync_installs_newer_and_skips_same(env, tmp_path):
+    from backend.packaging import sync_package
+
+    settings = env["settings"]
+    source = tmp_path / "release"
+
+    v1 = _build(env, version="2026.11.1")
+    _publish(source, v1, "2026.11.1")
+    first = sync_package(str(source), settings=settings, activate=True)
+    assert first["status"] == "installed"
+    assert first["version"] == "2026.11.1"
+
+    again = sync_package(str(source), settings=settings, activate=True)
+    assert again["status"] == "up_to_date"
+
+    docs2 = tmp_path / "docs_sync"
+    import shutil as _shutil
+
+    _shutil.copytree(env["docs"], docs2)
+    target_doc = docs2 / "etch.md"
+    target_doc.write_text(target_doc.read_text(encoding="utf-8") + "\n\n补充一段。\n", encoding="utf-8")
+    v2 = _build(env, version="2026.11.2", docs=docs2)
+    _publish(source, v2, "2026.11.2")
+    upgraded = sync_package(str(source), settings=settings, activate=True)
+    assert upgraded["status"] == "installed"
+    assert upgraded["version"] == "2026.11.2"
+    assert package_status(settings)["binding"]["active"]["version"] == "2026.11.2"
+
+
+def test_sync_rejects_hash_mismatch(env, tmp_path):
+    from backend.packaging import sync_package
+
+    settings = env["settings"]
+    source = tmp_path / "release_bad"
+    v1 = _build(env, version="2026.11.9")
+    _publish(source, v1, "2026.11.9", sha="0" * 64)
+    with pytest.raises(PackageError) as info:
+        sync_package(str(source), settings=settings, activate=True)
+    assert info.value.code == "SYNC_HASH_MISMATCH"
 

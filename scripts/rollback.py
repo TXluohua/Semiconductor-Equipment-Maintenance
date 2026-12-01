@@ -40,6 +40,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("version", nargs="?", help="目标版本（版本号或包 ID）")
     parser.add_argument("--list", action="store_true", help="只列出已安装版本")
     parser.add_argument("--operator", default="", help="操作人（审计用）")
+    parser.add_argument(
+        "--scope-devices",
+        default="",
+        help="灰度批次：只在这些设备型号上激活，逗号分隔；留空表示全部",
+    )
     return parser
 
 
@@ -59,7 +64,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        result = rollback_to(args.version, operator=args.operator)
+        scope = [item.strip() for item in args.scope_devices.split(",") if item.strip()]
+        result = rollback_to(args.version, operator=args.operator, scope_devices=scope)
     except PackageError as exc:
         print(f"回滚失败[{exc.code}]：{exc.message}")
         return 1
@@ -68,6 +74,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  当前版本 : {result['active_version']}（{result['active_package_id']}）")
     print(f"  切换前   : {result['previous_version'] or '（无）'}")
     print(f"  时间     : {result['activated_at']}")
+    if result.get("scope"):
+        print(f"  灰度批次 : {', '.join(result['scope'])}")
     status = package_status()
     binding = status.get("binding") or {}
     print(f"  绑定自检 : {'通过' if binding.get('ok') else binding.get('message')}")
