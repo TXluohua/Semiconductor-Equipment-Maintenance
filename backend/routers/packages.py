@@ -29,6 +29,19 @@ class RollbackRequest(BaseModel):
         default_factory=list,
         description="灰度批次：只在这些设备型号上激活；留空表示全部机型",
     )
+    scope_percentage: int | None = Field(
+        default=None,
+        ge=0,
+        le=100,
+        description="按比例灰度：0-100，按设备标识稳定哈希取桶；留空=全部",
+    )
+
+
+class UninstallRequest(BaseModel):
+    """卸载非生效版本。"""
+
+    version: str = Field(min_length=1, description="包 ID 或版本号（不能是当前生效版本）")
+    operator: str = Field(default="", description="操作人（审计用）")
 
 
 class AckRequest(BaseModel):
@@ -62,6 +75,10 @@ async def import_package_endpoint(
         default="",
         description="灰度批次：只在这些设备型号上激活，逗号分隔；留空=全部",
     ),
+    scope_percentage: int | None = Form(
+        default=None,
+        description="按比例灰度 0-100（按设备标识稳定哈希）；留空=全部",
+    ),
     service: Any = Depends(get_package_service),
     trace_id: str = Depends(get_trace_id),
 ) -> dict[str, str]:
@@ -76,6 +93,7 @@ async def import_package_endpoint(
         replace=replace,
         operator=operator,
         scope_devices=scope,
+        scope_percentage=scope_percentage,
         trace_id=trace_id,
     )
     return {"job_id": job_id, "status": "pending"}
@@ -104,8 +122,41 @@ async def rollback_endpoint(
         payload.version,
         operator=payload.operator,
         scope_devices=payload.scope_devices,
+        scope_percentage=payload.scope_percentage,
         trace_id=trace_id,
     )
+
+
+@router.post("/admin/package/uninstall", summary="卸载非生效版本")
+async def uninstall_endpoint(
+    payload: UninstallRequest,
+    service: Any = Depends(get_package_service),
+    trace_id: str = Depends(get_trace_id),
+) -> dict[str, Any]:
+    """删除某个历史版本的文档与索引（不能是当前生效版本）。"""
+
+    return await service.uninstall(payload.version, operator=payload.operator, trace_id=trace_id)
+
+
+@router.get("/admin/package/receipts", summary="通告回执队列")
+async def receipts_endpoint(
+    limit: int = Query(default=20, ge=1, le=100),
+    service: Any = Depends(get_package_service),
+    trace_id: str = Depends(get_trace_id),
+) -> dict[str, Any]:
+    """回执投递通道、待发队列与最近记录。"""
+
+    return await service.receipts(limit=limit, trace_id=trace_id)
+
+
+@router.post("/admin/package/receipts/flush", summary="重试投递回执")
+async def flush_receipts_endpoint(
+    service: Any = Depends(get_package_service),
+    trace_id: str = Depends(get_trace_id),
+) -> dict[str, Any]:
+    """把 outbox 里待发的回执重试一遍（配置了 receipt_url 才有意义）。"""
+
+    return await service.flush_receipt_outbox(trace_id=trace_id)
 
 
 @router.post("/admin/package/ack", summary="确认安全通告（已知悉）")

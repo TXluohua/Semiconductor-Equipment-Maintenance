@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+import socket
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 #: backend/ 目录
@@ -18,6 +20,19 @@ BACKEND_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = BACKEND_DIR.parent
 #: 运行时数据目录（开发文档 6.2：backend/data，不入 git）
 DATA_DIR = BACKEND_DIR / "data"
+
+
+def _default_device_id() -> str:
+    """默认设备标识：主机名。
+
+    按比例灰度要用它做稳定哈希；多实例/容器部署时主机名会变，
+    生产建议显式配置 DEVICE_ID（例如资产编号），否则重启可能换到另一个桶。
+    """
+
+    try:
+        return socket.gethostname() or "unknown"
+    except OSError:  # pragma: no cover
+        return "unknown"
 
 
 class Settings(BaseSettings):
@@ -63,6 +78,14 @@ class Settings(BaseSettings):
     package_strict: bool = True
     #: 本机适用的设备型号（用于包适用性校验；空列表表示不限）
     device_models: list[str] = []
+    #: 本机唯一标识（按比例灰度用）；默认取主机名，多实例部署时请显式配置
+    device_id: str = Field(default_factory=_default_device_id)
+    #: 通告回执的接收地址（原厂端），留空则只落本地 outbox
+    receipt_url: str = ""
+    #: 回执本地队列目录（URL 不可达时先落盘，后续 flush）
+    receipt_dir: Path = DATA_DIR / "package_receipts"
+    #: 回执投递超时（秒）
+    receipt_timeout_s: float = 10.0
     #: 静态资源访问前缀（引用卡片展示原图用）
     static_url_prefix: str = "/static"
 
@@ -260,6 +283,7 @@ class Settings(BaseSettings):
             self.image_dir,
             self.chroma_dir,
             self.package_dir,
+            self.receipt_dir,
             self.sqlite_dir,
             self.checkpoint_path.parent,
         ):

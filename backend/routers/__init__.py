@@ -280,6 +280,9 @@ _PACKAGE_SERVICE_API = (
     "start_install",
     "get_job",
     "acknowledge",
+    "uninstall",
+    "receipts",
+    "flush_receipt_outbox",
 )
 
 

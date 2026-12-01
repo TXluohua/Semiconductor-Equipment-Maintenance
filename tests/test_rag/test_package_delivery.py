@@ -67,6 +67,9 @@ def env(tmp_path: Path):
         package_private_key=keys / "private.pem",
         package_strict=True,
         device_models=["Etcher-A"],
+        device_id="test-device",
+        receipt_dir=tmp_path / "receipts",
+        receipt_url="",
         embedding_provider="hashing",
         vector_backend="simple",
         app_version="0.1.0",
@@ -528,4 +531,130 @@ def test_sync_rejects_hash_mismatch(env, tmp_path):
     with pytest.raises(PackageError) as info:
         sync_package(str(source), settings=settings, activate=True)
     assert info.value.code == "SYNC_HASH_MISMATCH"
+
+# --------------------------------------------------------------------------- #
+# M3：回执闭环 / 卸载 / 按比例灰度
+# --------------------------------------------------------------------------- #
+
+
+def test_percentage_scope_zero_blocks_and_hundred_allows(env):
+    from backend.packaging import activate_version
+
+    settings = env["settings"]
+    result = _build(env)
+    asyncio.run(install_package(result.path, settings=settings))
+
+    with pytest.raises(PackageError) as info:
+        activate_version(result.manifest.package_id, settings=settings, scope_percentage=0)
+    assert info.value.code == "PACKAGE_SCOPE_MISMATCH"
+
+    out = activate_version(result.manifest.package_id, settings=settings, scope_percentage=100)
+    assert out["scope_percentage"] == 100
+    binding = verify_binding(settings)
+    assert binding["ok"] is True
+    assert binding["active"]["scope"]["percentage"] == 100
+
+
+def test_percentage_bucket_is_deterministic():
+    from backend.packaging.installer import _scope_allows
+
+    settings = Settings(  # type: ignore[call-arg]
+        device_id="machine-42",
+        device_models=["Etcher-A"],
+        embedding_provider="hashing",
+        vector_backend="simple",
+    )
+    first = _scope_allows({"percentage": 50}, "pkg-abc", settings)[0]
+    second = _scope_allows({"percentage": 50}, "pkg-abc", settings)[0]
+    assert first == second, "同一设备 + 同一包必须落在同一个桶"
+
+
+def test_uninstall_non_active_version(env):
+    from backend.packaging import uninstall_version
+
+    settings = env["settings"]
+    v1 = _build(env, version="2026.12.1")
+    v2 = _build(env, version="2026.12.2")
+    asyncio.run(install_package(v1.path, settings=settings, activate=True))
+    asyncio.run(install_package(v2.path, settings=settings, activate=False))
+
+    result = uninstall_version(v2.manifest.package_id, settings=settings)
+    assert result["version"] == "2026.12.2"
+    versions = installed_versions(settings)
+    assert [item["version"] for item in versions] == ["2026.12.1"]
+
+    audit = Path(settings.package_dir) / "audit.jsonl"
+    rows = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines() if line]
+    assert any(row["action"] == "uninstall" for row in rows)
+
+    # 生效版本不许卸载
+    with pytest.raises(PackageError) as info:
+        uninstall_version(v1.manifest.package_id, settings=settings)
+    assert info.value.code == "PACKAGE_ACTIVE"
+
+
+def test_ack_writes_receipt_to_outbox(env):
+    settings = env["settings"]
+    result = _build(env, severity="security", notice="安全通告：请知悉。")
+    asyncio.run(install_package(result.path, settings=settings, activate=True))
+
+    from backend.packaging import ack_notice, outbox_status
+
+    ack = ack_notice(operator="alice", settings=settings, note="已转达")
+    receipt = ack["receipt"]
+    assert receipt["status"] == "queued" and receipt["channel"] == "local"
+    status = outbox_status(settings)
+    assert status["pending"] == 1
+    assert status["items"][0]["acknowledged_by"] == "alice"
+    assert status["items"][0]["package_id"] == result.manifest.package_id
+    assert Path(receipt["outbox_file"]).is_file()
+
+
+def test_receipt_http_delivery_and_flush(env):
+    import http.server
+    import threading
+
+    settings = env["settings"]
+    received: list[dict] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length)
+            received.append(json.loads(body.decode("utf-8")))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_args):  # noqa: D401 - 静默
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        settings.receipt_url = f"http://127.0.0.1:{server.server_port}/receipt"
+        result = _build(env, version="2026.12.9", severity="security", notice="安全通告")
+        asyncio.run(install_package(result.path, settings=settings, activate=True))
+        from backend.packaging import ack_notice
+
+        ack = ack_notice(operator="bob", settings=settings)
+        assert ack["receipt"]["status"] == "sent"
+        assert received and received[-1]["acknowledged_by"] == "bob"
+        assert received[-1]["receipt_id"]
+
+        # 失败入队 -> 地址恢复后 flush
+        settings.receipt_url = "http://127.0.0.1:9/receipt"
+        from backend.packaging import deliver_receipt, flush_receipts
+
+        queued = deliver_receipt(
+            {"receipt_id": "manual-1", "type": "notice_ack", "version": "x"}, settings=settings
+        )
+        assert queued["status"] == "queued"
+        settings.receipt_url = f"http://127.0.0.1:{server.server_port}/receipt"
+        flushed = flush_receipts(settings)
+        assert flushed["sent"] == 1 and flushed["remaining"] == 0
+        assert any(item.get("receipt_id") == "manual-1" for item in received)
+    finally:
+        server.shutdown()
+        server.server_close()
 

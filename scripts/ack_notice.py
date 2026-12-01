@@ -55,6 +55,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"确认失败[{exc.code}]：{exc.message}")
         return 1
     print(f"已确认 {result.get('version')}，确认人 {result.get('acknowledged_by')}")
+    receipt = result.get("receipt") or {}
+    if receipt:
+        status = receipt.get("status")
+        channel = receipt.get("channel")
+        print(f"回执：{status}（{channel}）")
+        if status == "queued":
+            print("  已落 outbox；配置 RECEIPT_URL 后可用 scripts/flush_receipts.py 重试")
     return 0
 
 

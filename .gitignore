@@ -45,6 +45,7 @@ backend/config/package_public.pem
 dist/
 m1-acceptance-*/
 m2-acceptance-*/
+m3-acceptance-*/
 
 # ---- 测试与分词缓存 ----
 pytest-of-*/

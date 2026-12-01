@@ -7,7 +7,7 @@ Q     ?= 刻蚀机真空度异常怎么排查？
 HOST  ?= 127.0.0.1
 PORT  ?= 8000
 
-.PHONY: venv install install-web test ask ask-stream ingest dev dev-web clean keys pack verify import-pkg rollback accept-m1 accept-m2 sync ack
+.PHONY: venv install install-web test ask ask-stream ingest dev dev-web clean keys pack verify import-pkg rollback accept-m1 accept-m2 accept-m3 sync ack flush-receipts
 
 ## venv: 创建虚拟环境
 venv:
@@ -86,3 +86,11 @@ sync:
 ## ack: 确认安全通告，例如 make ack OPERATOR=alice
 ack:
 	$(PY) scripts/ack_notice.py --operator $(OPERATOR)
+
+## accept-m3: 回执闭环 / 卸载 / 比例灰度验收
+accept-m3:
+	$(PY) scripts/acceptance_m3.py
+
+## flush-receipts: 重试投递回执
+flush-receipts:
+	$(PY) scripts/flush_receipts.py

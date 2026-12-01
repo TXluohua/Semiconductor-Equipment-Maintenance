@@ -29,6 +29,7 @@ from __future__ import annotations
 from .builder import build_package
 from .installer import (
     ack_notice,
+    uninstall_version,
     activate_version,
     apply_pending_activation,
     install_package,
@@ -46,6 +47,8 @@ from .model import (
     sha256_file,
 )
 from .signing import generate_keypair, sign_manifest, verify_signature
+from .receipt import deliver as deliver_receipt
+from .receipt import outbox_status, flush as flush_receipts
 from .sync import fetch_index, sync_package, sync_package_async
 from .verifier import verify_package, verify_package_file
 
@@ -55,6 +58,9 @@ __all__ = [
     "PackageError",
     "PackageManifest",
     "ack_notice",
+    "deliver_receipt",
+    "flush_receipts",
+    "outbox_status",
     "activate_version",
     "apply_pending_activation",
     "build_package",
@@ -68,6 +74,7 @@ __all__ = [
     "sha256_file",
     "sign_manifest",
     "sync_package",
+    "uninstall_version",
     "sync_package_async",
     "verify_binding",
     "verify_package",

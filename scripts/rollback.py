@@ -45,6 +45,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="灰度批次：只在这些设备型号上激活，逗号分隔；留空表示全部",
     )
+    parser.add_argument(
+        "--scope-percentage",
+        type=int,
+        default=None,
+        help="按比例灰度 0-100（按设备标识稳定哈希）；留空表示全部",
+    )
     return parser
 
 
@@ -65,7 +71,12 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         scope = [item.strip() for item in args.scope_devices.split(",") if item.strip()]
-        result = rollback_to(args.version, operator=args.operator, scope_devices=scope)
+        result = rollback_to(
+            args.version,
+            operator=args.operator,
+            scope_devices=scope,
+            scope_percentage=args.scope_percentage,
+        )
     except PackageError as exc:
         print(f"回滚失败[{exc.code}]：{exc.message}")
         return 1
@@ -76,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  时间     : {result['activated_at']}")
     if result.get("scope"):
         print(f"  灰度批次 : {', '.join(result['scope'])}")
+    if (result.get("scope_percentage") is not None):
+        print(f"  灰度比例 : {result['scope_percentage']}%")
     status = package_status()
     binding = status.get("binding") or {}
     print(f"  绑定自检 : {'通过' if binding.get('ok') else binding.get('message')}")

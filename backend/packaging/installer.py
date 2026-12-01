@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -169,8 +170,9 @@ async def install_package(
     settings: Settings | None = None,
     index_devices: list[str] | None = None,
     scope_devices: list[str] | None = None,
+    scope_percentage: int | None = None,
 ) -> dict[str, Any]:
-    """校验并安装一个知识包；可选立即激活（可按设备型号灰度）。"""
+    """校验并安装一个知识包；可选立即激活（可按设备型号/比例灰度）。"""
 
     settings = settings or get_settings()
     operator = _operator(operator)
@@ -277,6 +279,7 @@ async def install_package(
                 settings=settings,
                 defer_on_lock=True,
                 scope_devices=scope_devices,
+                scope_percentage=scope_percentage,
             )
         )
         result["activated"] = True
@@ -367,6 +370,7 @@ def activate_version(
     settings: Settings | None = None,
     defer_on_lock: bool = False,
     scope_devices: list[str] | None = None,
+    scope_percentage: int | None = None,
 ) -> dict[str, Any]:
     """切换到指定版本（回滚与升级共用这条路径）。"""
 
@@ -395,15 +399,17 @@ def activate_version(
     # 范围是「哪批机器可以用这个版本」，与 manifest 的 applicable_devices（包适不适合这台机）
     # 是两件事：前者是发布节奏，后者是型号适配。
     scope = [item.strip() for item in (scope_devices or []) if item.strip()]
-    local_devices = [item.strip() for item in (settings.device_models or []) if item.strip()]
-    if scope and local_devices:
-        allowed = {item.lower() for item in scope}
-        if not any(item.lower() in allowed for item in local_devices):
-            raise PackageError(
-                "PACKAGE_SCOPE_MISMATCH",
-                f"本次激活范围为 {scope}，本机为 {local_devices}，不在灰度批次内",
-                {"scope": scope, "local": local_devices},
-            )
+    allowed_scope, reason = _scope_allows(
+        {"device_models": scope, "percentage": scope_percentage},
+        str(manifest.get("package_id") or ""),
+        settings,
+    )
+    if not allowed_scope:
+        raise PackageError(
+            "PACKAGE_SCOPE_MISMATCH",
+            reason,
+            {"scope": scope, "percentage": scope_percentage},
+        )
 
     target_index = target / "index"
     if not target_index.exists():
@@ -464,7 +470,7 @@ def activate_version(
             "content_hash": manifest.get("content_hash"),
             "applicable_devices": manifest.get("applicable_devices") or [],
             # 灰度批次：空列表表示所有机器
-            "scope": {"device_models": scope},
+            "scope": {"device_models": scope, "percentage": scope_percentage},
             # 变更通告：安全类更新必须确认「已知悉」
             "notice": {
                 "severity": severity,
@@ -498,6 +504,7 @@ def activate_version(
         "previous_version": current.get("version") or "",
         "activated_at": _now(),
         "scope": scope,
+        "scope_percentage": scope_percentage,
         "notice_pending": severity == "security",
     }
 
@@ -544,12 +551,56 @@ def ack_notice(
             "detail": note[:200],
         },
     )
+    # 回执投递是"尽力而为"：确认已经落盘，投递失败不能把它回滚
+    receipt_result: dict[str, Any] = {}
+    try:
+        from .receipt import build_receipt, deliver
+
+        receipt = build_receipt(active, operator=operator, note=note, settings=settings)
+        receipt_result = deliver(receipt, settings=settings)
+    except Exception as exc:  # noqa: BLE001 - 回执失败不影响确认
+        logger.warning("生成/投递回执失败：%s", exc)
+        receipt_result = {"status": "failed", "error": str(exc)[:200]}
+
     return {
         "acknowledged": True,
         "version": active.get("version"),
         "acknowledged_at": notice.get("acknowledged_at"),
         "acknowledged_by": operator,
+        "receipt": receipt_result,
     }
+
+
+def _scope_allows(
+    scope: dict[str, Any],
+    package_id: str,
+    settings: Settings,
+) -> tuple[bool, str]:
+    """判断本机是否在灰度范围/比例内。返回 (是否放行, 原因)。"""
+
+    devices = [str(item).strip() for item in (scope.get("device_models") or []) if str(item).strip()]
+    local = [str(item).strip() for item in (settings.device_models or []) if str(item).strip()]
+    if devices and local:
+        allowed = {item.lower() for item in devices}
+        if not any(item.lower() in allowed for item in local):
+            return False, f"本次激活范围为 {devices}，本机为 {local}，不在灰度批次内"
+
+    percentage = scope.get("percentage")
+    if percentage is not None:
+        try:
+            pct = max(0, min(100, int(percentage)))
+        except (TypeError, ValueError):
+            pct = 100
+        if pct >= 100:
+            return True, ""
+        if pct <= 0:
+            return False, "本次灰度比例为 0%，本机不参与"
+        # 稳定哈希：同一设备 + 同一包永远落到同一个桶（重启不会跳桶）
+        seed = f"{settings.device_id}:{package_id}".encode()
+        bucket = int(hashlib.sha256(seed).hexdigest()[:8], 16) % 100
+        if bucket >= pct:
+            return False, f"本次灰度比例 {pct}%，本机落在第 {bucket} 桶，未命中"
+    return True, ""
 
 
 def _swap_index_dirs(
@@ -589,6 +640,50 @@ def _swap_index_dirs(
             except OSError:  # pragma: no cover
                 pass
         raise
+
+
+def uninstall_version(
+    identifier: str,
+    *,
+    operator: str = "",
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """卸载一个**非生效**版本（删除它的文档与索引目录）。
+
+    约束：不能卸载当前生效版本（先切走），也不能卸载正待重启生效的版本
+    （否则启动流程会找不到目标）。删除是破坏性的，因此只允许显式指定版本。
+    """
+
+    settings = settings or get_settings()
+    operator = _operator(operator)
+    target = _resolve_version_dir(identifier, settings)
+    active = _read_json(_active_file(settings))
+    if str(active.get("package_id") or "") == target.name:
+        raise PackageError(
+            "PACKAGE_ACTIVE",
+            "不能卸载当前生效的版本：请先切换到其它版本",
+            {"package_id": target.name},
+        )
+    pending = pending_activation(settings)
+    if str(pending.get("package_id") or "") == target.name:
+        raise PackageError(
+            "PACKAGE_PENDING",
+            "该版本有待重启生效的切换请求：先重启完成或取消待办",
+            {"package_id": target.name},
+        )
+    manifest = _read_json(target / MANIFEST_NAME)
+    shutil.rmtree(target, ignore_errors=True)
+    _audit(
+        settings,
+        {
+            "action": "uninstall",
+            "package_id": target.name,
+            "version": manifest.get("version", ""),
+            "operator": operator,
+            "status": "ok",
+        },
+    )
+    return {"package_id": target.name, "version": manifest.get("version", "")}
 
 
 def pending_activation(settings: Settings | None = None) -> dict[str, Any]:
@@ -643,6 +738,7 @@ def rollback_to(
     settings: Settings | None = None,
     defer_on_lock: bool = True,
     scope_devices: list[str] | None = None,
+    scope_percentage: int | None = None,
 ) -> dict[str, Any]:
     """回滚到指定版本（语义化包装，便于审计区分）。
 
@@ -656,6 +752,7 @@ def rollback_to(
         settings=settings,
         defer_on_lock=defer_on_lock,
         scope_devices=scope_devices,
+        scope_percentage=scope_percentage,
     )
 
 
@@ -722,16 +819,15 @@ def verify_binding(settings: Settings | None = None) -> dict[str, Any]:
             "请重新执行激活（或重装该包）。",
         )
 
-    scope_devices = (active.get("scope") or {}).get("device_models") or []
     targets = [item for item in (settings.device_models or []) if item]
-    if scope_devices and targets:
-        allowed_scope = {str(item).strip().lower() for item in scope_devices}
-        if not any(item.strip().lower() in allowed_scope for item in targets):
-            raise PackageError(
-                "PACKAGE_SCOPE_MISMATCH",
-                f"当前激活的包属于灰度批次 {scope_devices}，本机为 {targets}",
-                {"scope": scope_devices, "local": targets},
-            )
+    scope = active.get("scope") or {}
+    allowed_scope, reason = _scope_allows(scope, active_package, settings)
+    if not allowed_scope:
+        raise PackageError(
+            "PACKAGE_SCOPE_MISMATCH",
+            f"当前激活的包不在本机的灰度范围内：{reason}",
+            {"scope": scope},
+        )
 
     applicable = active.get("applicable_devices") or []
     if applicable and targets:

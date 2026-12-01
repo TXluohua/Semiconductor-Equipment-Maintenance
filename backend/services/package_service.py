@@ -21,6 +21,9 @@ from .. import db
 from ..packaging import (
     PackageError,
     ack_notice,
+    flush_receipts,
+    outbox_status,
+    uninstall_version,
     install_package,
     package_status,
     read_audit,
@@ -147,12 +150,18 @@ async def rollback(
     *,
     operator: str = "",
     scope_devices: list[str] | None = None,
+    scope_percentage: int | None = None,
     trace_id: str = "",
 ) -> dict[str, Any]:
     """回滚/灰度切换到指定版本（包 ID 或版本号）。"""
 
     try:
-        result = rollback_to(version, operator=operator, scope_devices=scope_devices)
+        result = rollback_to(
+            version,
+            operator=operator,
+            scope_devices=scope_devices,
+            scope_percentage=scope_percentage,
+        )
     except PackageError as exc:
         raise ServiceError(
             404 if exc.code == "PACKAGE_NOT_FOUND" else 400,
@@ -168,7 +177,7 @@ async def rollback(
             "previous_version": result.get("previous_version"),
             "operator": operator,
             "status": "ok",
-            "detail": f"scope={scope_devices or 'all'}",
+            "detail": f"scope={scope_devices or 'all'} pct={scope_percentage}",
         }
     )
     return result
@@ -195,7 +204,52 @@ async def acknowledge(
             "version": str(result.get("version") or ""),
             "operator": operator,
             "status": "ok",
-            "detail": note,
+            "detail": f"{note} receipt={((result.get('receipt') or {}).get('status'))}",
+        }
+    )
+    return result
+
+
+async def uninstall(version: str, *, operator: str = "", trace_id: str = "") -> dict[str, Any]:
+    """卸载非生效版本。"""
+
+    try:
+        result = uninstall_version(version, operator=operator)
+    except PackageError as exc:
+        status_code = {
+            "PACKAGE_NOT_FOUND": 404,
+            "PACKAGE_ACTIVE": 409,
+            "PACKAGE_PENDING": 409,
+        }.get(exc.code, 400)
+        raise ServiceError(status_code, exc.code, exc.message, exc.detail or None) from exc
+    await _write_db_audit(
+        {
+            "action": "uninstall",
+            "package_id": result.get("package_id"),
+            "version": result.get("version"),
+            "operator": operator,
+            "status": "ok",
+        }
+    )
+    return result
+
+
+async def receipts(*, limit: int = 20, trace_id: str = "") -> dict[str, Any]:
+    data = outbox_status()
+    data["items"] = list(data.get("items") or [])[-max(1, min(limit, 100)) :]
+    return data
+
+
+async def flush_receipt_outbox(*, trace_id: str = "") -> dict[str, Any]:
+    result = flush_receipts()
+    await _write_db_audit(
+        {
+            "action": "receipt_flush",
+            "package_id": "",
+            "version": "",
+            "operator": "",
+            "status": str(result.get("status")),
+            "detail": json.dumps(result, ensure_ascii=False),
         }
     )
     return result
