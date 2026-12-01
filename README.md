@@ -13,7 +13,7 @@
 ## 当前状态
 
 **端到端已跑通**：LangGraph 九节点主链路 + RAG 检索生成 + FastAPI 接口层 + Vue3 前端。
-**单测 186 passed；接口 42 个；健康检查 8 个组件（新增「知识包」）；前端 `vue-tsc` 与 `vite build` 均通过。**
+**单测 195 passed；接口 43 个；健康检查 8 个组件（新增「知识包」）；前端 `vue-tsc` 与 `vite build` 均通过。**
 **交付层（M1）已落地**：签名的知识包、版本三绑定、导入/回滚、安装审计、待重启生效，随设备交付可用。
 
 | 层 | 状态 | 位置 |
@@ -216,6 +216,34 @@ make clean                                 # 清理字节码与测试缓存
 四条硬约束：**可复现构建**（同内容两次构建哈希一致）、**签名校验**（改一个字节即拒收）、
 **版本三绑定**（active 指针 ↔ 索引 manifest ↔ 设备指纹，不一致拒绝启动）、**5 分钟回滚**（实测秒级）。
 包内只带文档、不带索引；索引在客户侧构建，避免与 embedding 模型绑定失效。
+
+### M2：灰度、机型矩阵、安全通告、同步
+
+```bash
+# 打包时可以标记安全类更新（客户导入后必须确认「已知悉」）
+.venv/bin/python scripts/pack.py --version 2026.12.1 --severity security \
+    --notice "上锁挂牌顺序调整，请全体人员知悉"
+
+# 灰度：只对部分机型激活（留空 = 全部）
+.venv/bin/python scripts/rollback.py 2026.12.1 --scope-devices Etcher-A
+
+# 客户侧：从发布源同步（目录或 HTTP，拉一次，不做常连）
+.venv/bin/python scripts/sync_package.py --source https://pkg.example.com/smka
+
+# 确认安全通告
+.venv/bin/python scripts/ack_notice.py --operator alice
+
+# M2 验收（临时目录跑完整链路）
+.venv/bin/python scripts/acceptance_m2.py
+```
+
+- **多机型矩阵**：导入时按本机 `device_models` 只索引适用文档（「通用」始终保留），
+  跳过数量记在 `install.json`；
+- **灰度批次**：激活记录里带 `scope.device_models`，本机不在批次内会拒绝，
+  启动自检同样校验（篡改批次会被发现）；
+- **安全通告**：`severity=security` 的包导入后处于「待确认」，确认动作写回
+  `active.json` 并留审计；
+- **同步**：`latest.json` + zip + sha256，版本不新跳过，哈希不符拒收。
 
 ## 目录结构
 
