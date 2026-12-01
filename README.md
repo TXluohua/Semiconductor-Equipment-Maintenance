@@ -13,7 +13,7 @@
 ## 当前状态
 
 **端到端已跑通**：LangGraph 九节点主链路 + RAG 检索生成 + FastAPI 接口层 + Vue3 前端。
-**单测 195 passed；接口 43 个；健康检查 8 个组件（新增「知识包」）；前端 `vue-tsc` 与 `vite build` 均通过。**
+**单测 200 passed；接口 46 个；健康检查 8 个组件（新增「知识包」）；前端 `vue-tsc` 与 `vite build` 均通过。**
 **交付层（M1）已落地**：签名的知识包、版本三绑定、导入/回滚、安装审计、待重启生效，随设备交付可用。
 
 | 层 | 状态 | 位置 |
@@ -244,6 +244,25 @@ make clean                                 # 清理字节码与测试缓存
 - **安全通告**：`severity=security` 的包导入后处于「待确认」，确认动作写回
   `active.json` 并留审计；
 - **同步**：`latest.json` + zip + sha256，版本不新跳过，哈希不符拒收。
+
+### M3：回执闭环、卸载、按比例灰度
+
+```bash
+# 确认安全通告后，回执会投递到 RECEIPT_URL；未配置则落 outbox
+RECEIPT_URL=https://pkg.example.com/receipt
+.venv/bin/python scripts/flush_receipts.py --status   # 查看待发
+.venv/bin/python scripts/flush_receipts.py            # 重试投递
+
+# 卸载历史版本（生效版本与待生效版本会被拒绝）
+.venv/bin/python scripts/uninstall_package.py 2026.11.0
+
+# 按比例灰度（稳定哈希取桶，重启不跳桶）
+.venv/bin/python scripts/rollback.py 2026.12.1 --scope-percentage 10
+
+.venv/bin/python scripts/acceptance_m3.py             # 8 项验收
+```
+
+回执只带版本与确认元信息，不含文档内容；投递失败不影响确认本身。
 
 ## 目录结构
 
