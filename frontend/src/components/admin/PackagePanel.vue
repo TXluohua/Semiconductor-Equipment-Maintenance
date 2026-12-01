@@ -23,15 +23,19 @@ import {
 } from '@/api/http'
 import {
   ackPackageNotice,
+  flushReceipts,
   getPackageJob,
   getPackageStatus,
+  getReceipts,
   listPackageHistory,
   rollbackPackage,
+  uninstallPackage,
   startPackageImport,
   type AuditRow,
   type InstalledPackage,
   type PackageJob,
   type PackageStatus,
+  type ReceiptStatus,
 } from '@/api/packages'
 
 // ------------------------------------------------------------------ 状态
@@ -41,6 +45,8 @@ const statusError = ref<ApiError | null>(null)
 const loading = ref(false)
 const history = ref<AuditRow[]>([])
 
+const receipts = ref<ReceiptStatus | null>(null)
+const flushing = ref(false)
 const file = ref<File | null>(null)
 const importing = ref(false)
 const job = ref<PackageJob | null>(null)
@@ -53,6 +59,8 @@ const form = reactive({
   operator: '',
   /** 灰度批次（逗号分隔，空=全部机型） */
   scope: '',
+  /** 灰度比例（0-100，空=全部） */
+  scopePercentage: null as number | null,
 })
 
 function scopeList(): string[] {
@@ -74,6 +82,11 @@ async function refresh(): Promise<void> {
       history.value = await listPackageHistory(20)
     } catch {
       /* 保留状态接口带回的最近 10 条 */
+    }
+    try {
+      receipts.value = await getReceipts(20)
+    } catch {
+      receipts.value = null
     }
   } catch (error) {
     status.value = null
@@ -107,6 +120,7 @@ async function submitImport(): Promise<void> {
       replace: form.replace,
       operator: form.operator,
       scopeDevices: scopeList(),
+      scopePercentage: form.scopePercentage,
     })
     startPolling(accepted.job_id)
   } catch (error) {
@@ -162,7 +176,12 @@ const rollingBack = ref('')
 async function doRollback(row: InstalledPackage): Promise<void> {
   rollingBack.value = row.package_id
   try {
-    const result = await rollbackPackage(row.version, form.operator, scopeList())
+    const result = await rollbackPackage(
+      row.version,
+      form.operator,
+      scopeList(),
+      form.scopePercentage,
+    )
     ElMessage.success(
       result.unchanged
         ? `${result.active_version} 已经是当前生效版本`
@@ -176,6 +195,36 @@ async function doRollback(row: InstalledPackage): Promise<void> {
   }
 }
 
+// ------------------------------------------------------------------ 卸载
+
+const uninstalling = ref('')
+
+async function doUninstall(row: InstalledPackage): Promise<void> {
+  uninstalling.value = row.package_id
+  try {
+    await uninstallPackage(row.version, form.operator)
+    ElMessage.success(`已卸载 ${row.version}`)
+    await refresh()
+  } catch (error) {
+    showError(error, '卸载失败')
+  } finally {
+    uninstalling.value = ''
+  }
+}
+
+async function flushReceiptQueue(): Promise<void> {
+  flushing.value = true
+  try {
+    const result = await flushReceipts()
+    ElMessage.success(`投递完成：发送 ${result.sent}，失败 ${result.failed}，剩余 ${result.remaining}`)
+    await refresh()
+  } catch (error) {
+    showError(error, '回执重试失败')
+  } finally {
+    flushing.value = false
+  }
+}
+
 // ------------------------------------------------------------------ 安全通告
 
 const acking = ref(false)
@@ -184,7 +233,13 @@ async function acknowledgeNotice(): Promise<void> {
   acking.value = true
   try {
     const result = await ackPackageNotice(form.operator)
-    ElMessage.success(`已确认 ${result.version ?? ''} 安全通告`)
+    const receipt = result.receipt
+    const suffix = receipt
+      ? receipt.status === 'sent'
+        ? '，回执已发送'
+        : '，回执已入待发队列'
+      : ''
+    ElMessage.success(`已确认 ${result.version ?? ''} 安全通告${suffix}`)
     await refresh()
   } catch (error) {
     showError(error, '确认失败')
@@ -305,6 +360,23 @@ onBeforeUnmount(stopPolling)
           </div>
         </div>
 
+        <div v-if="receipts" class="receipt-card">
+          <div class="receipt-card__line">
+            <span>回执通道：{{ receipts.channel === 'http' ? receipts.receipt_url : '本地 outbox' }}</span>
+            <span>待发 {{ receipts.pending }} · 已发 {{ receipts.sent }}</span>
+            <el-button
+              size="small"
+              text
+              type="primary"
+              :loading="flushing"
+              :disabled="!receipts.pending"
+              @click="flushReceiptQueue"
+            >
+              重试投递
+            </el-button>
+          </div>
+        </div>
+
         <dl class="facts">
           <div class="facts__item">
             <dt>严格模式</dt>
@@ -368,6 +440,15 @@ onBeforeUnmount(stopPolling)
               class="row__input"
               clearable
             />
+            <el-input-number
+              v-model="form.scopePercentage"
+              :min="0"
+              :max="100"
+              :step="10"
+              placeholder="比例%"
+              controls-position="right"
+              style="width: 130px"
+            />
             <el-switch v-model="form.activate" active-text="导入后立即激活" />
             <el-switch v-model="form.replace" active-text="允许覆盖同版本" />
             <el-button type="primary" :loading="importing" :disabled="!file" @click="submitImport">
@@ -409,7 +490,7 @@ onBeforeUnmount(stopPolling)
                 <el-tag v-else type="info" size="small">未生效</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作" min-width="110">
+            <el-table-column label="操作" min-width="190">
               <template #default="{ row }">
                 <el-popconfirm
                   :title="`切回 ${row.version}？检索结果会立刻按该版本内容生效。`"
@@ -426,6 +507,24 @@ onBeforeUnmount(stopPolling)
                       :loading="rollingBack === row.package_id"
                     >
                       回滚到该版本
+                    </el-button>
+                  </template>
+                </el-popconfirm>
+                <el-popconfirm
+                  :title="`卸载 ${row.version}？会删除该版本的文档与索引，不可撤销。`"
+                  confirm-button-text="卸载"
+                  cancel-button-text="取消"
+                  @confirm="doUninstall(row)"
+                >
+                  <template #reference>
+                    <el-button
+                      size="small"
+                      text
+                      type="danger"
+                      :disabled="row.active"
+                      :loading="uninstalling === row.package_id"
+                    >
+                      卸载
                     </el-button>
                   </template>
                 </el-popconfirm>

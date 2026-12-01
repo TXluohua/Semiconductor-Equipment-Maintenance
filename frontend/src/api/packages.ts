@@ -17,6 +17,8 @@ import { request } from '@/api/http'
 
 export interface PackageScope {
   device_models: string[]
+  /** 按比例灰度 0-100；null/undefined 表示全部 */
+  percentage?: number | null
 }
 
 export interface PackageActive {
@@ -114,6 +116,8 @@ export interface ImportOptions {
   operator?: string
   /** 灰度批次：只在这些设备型号上激活；空表示全部 */
   scopeDevices?: string[]
+  /** 按比例灰度 0-100；留空表示全部 */
+  scopePercentage?: number | null
 }
 
 export interface ImportAccepted {
@@ -128,7 +132,15 @@ export interface RollbackResult {
   activated_at: string
   unchanged?: boolean
   scope?: string[]
+  scope_percentage?: number | null
   notice_pending?: boolean
+}
+
+export interface ReceiptDelivery {
+  status: 'sent' | 'queued' | 'failed'
+  channel: 'http' | 'local'
+  outbox_file?: string
+  error?: string
 }
 
 export interface AckResult {
@@ -137,6 +149,24 @@ export interface AckResult {
   acknowledged_at?: string
   acknowledged_by?: string
   already?: boolean
+  receipt?: ReceiptDelivery
+}
+
+export interface ReceiptOutboxItem {
+  receipt_id: string
+  version: string
+  queued_at?: string
+  attempts?: number
+  last_error?: string
+  acknowledged_by?: string
+}
+
+export interface ReceiptStatus {
+  channel: 'http' | 'local'
+  receipt_url: string
+  pending: number
+  sent: number
+  items: ReceiptOutboxItem[]
 }
 
 // --------------------------------------------------------------------------- //
@@ -156,6 +186,9 @@ export function startPackageImport(file: File, options: ImportOptions = {}): Pro
   form.append('replace', String(options.replace ?? false))
   form.append('operator', options.operator ?? '')
   form.append('scope_devices', (options.scopeDevices ?? []).join(','))
+  if (options.scopePercentage !== undefined && options.scopePercentage !== null) {
+    form.append('scope_percentage', String(options.scopePercentage))
+  }
   return request<ImportAccepted>('/admin/package/import', {
     method: 'POST',
     formData: form,
@@ -176,10 +209,16 @@ export function rollbackPackage(
   version: string,
   operator = '',
   scopeDevices: string[] = [],
+  scopePercentage: number | null = null,
 ): Promise<RollbackResult> {
   return request<RollbackResult>('/admin/package/rollback', {
     method: 'POST',
-    json: { version, operator, scope_devices: scopeDevices },
+    json: {
+      version,
+      operator,
+      scope_devices: scopeDevices,
+      scope_percentage: scopePercentage,
+    },
     // 目录切换是秒级；但个别环境会等锁释放
     timeoutMs: 60_000,
   })
@@ -200,4 +239,29 @@ export function ackPackageNotice(operator = '', note = ''): Promise<AckResult> {
     json: { operator, note },
     timeoutMs: 15_000,
   })
+}
+
+/** 卸载非生效版本。 */
+export function uninstallPackage(version: string, operator = ''): Promise<{ package_id: string; version: string }> {
+  return request<{ package_id: string; version: string }>('/admin/package/uninstall', {
+    method: 'POST',
+    json: { version, operator },
+    timeoutMs: 60_000,
+  })
+}
+
+/** 回执队列状态（通道 / 待发 / 已发 / 最近条目）。 */
+export function getReceipts(limit = 20): Promise<ReceiptStatus> {
+  return request<ReceiptStatus>('/admin/package/receipts', {
+    query: { limit },
+    timeoutMs: 15_000,
+  })
+}
+
+/** 重试投递 outbox 里的回执。 */
+export function flushReceipts(): Promise<{ status: string; sent: number; failed: number; remaining: number }> {
+  return request<{ status: string; sent: number; failed: number; remaining: number }>(
+    '/admin/package/receipts/flush',
+    { method: 'POST', timeoutMs: 60_000 },
+  )
 }
