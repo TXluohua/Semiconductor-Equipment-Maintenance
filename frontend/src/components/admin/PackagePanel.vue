@@ -22,6 +22,7 @@ import {
   type ApiError,
 } from '@/api/http'
 import {
+  ackPackageNotice,
   getPackageJob,
   getPackageStatus,
   listPackageHistory,
@@ -50,7 +51,16 @@ const form = reactive({
   activate: true,
   replace: false,
   operator: '',
+  /** 灰度批次（逗号分隔，空=全部机型） */
+  scope: '',
 })
+
+function scopeList(): string[] {
+  return form.scope
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
 
 async function refresh(): Promise<void> {
   loading.value = true
@@ -96,6 +106,7 @@ async function submitImport(): Promise<void> {
       activate: form.activate,
       replace: form.replace,
       operator: form.operator,
+      scopeDevices: scopeList(),
     })
     startPolling(accepted.job_id)
   } catch (error) {
@@ -151,7 +162,7 @@ const rollingBack = ref('')
 async function doRollback(row: InstalledPackage): Promise<void> {
   rollingBack.value = row.package_id
   try {
-    const result = await rollbackPackage(row.version, form.operator)
+    const result = await rollbackPackage(row.version, form.operator, scopeList())
     ElMessage.success(
       result.unchanged
         ? `${result.active_version} 已经是当前生效版本`
@@ -162,6 +173,23 @@ async function doRollback(row: InstalledPackage): Promise<void> {
     showError(error, '回滚失败')
   } finally {
     rollingBack.value = ''
+  }
+}
+
+// ------------------------------------------------------------------ 安全通告
+
+const acking = ref(false)
+
+async function acknowledgeNotice(): Promise<void> {
+  acking.value = true
+  try {
+    const result = await ackPackageNotice(form.operator)
+    ElMessage.success(`已确认 ${result.version ?? ''} 安全通告`)
+    await refresh()
+  } catch (error) {
+    showError(error, '确认失败')
+  } finally {
+    acking.value = false
   }
 }
 
@@ -237,6 +265,20 @@ onBeforeUnmount(stopPolling)
           </p>
         </div>
 
+        <!-- 安全类更新：必须由管理员确认已知悉，否则一直提示 -->
+        <div
+          v-if="status.notice && status.notice.severity === 'security' && !status.notice.acknowledged"
+          class="notice-card"
+        >
+          <div class="notice-card__body">
+            <p class="notice-card__title">安全类更新，请确认已知悉</p>
+            <p class="notice-card__text">{{ status.notice.text || '（发布方未填写通告正文）' }}</p>
+          </div>
+          <el-button type="warning" :loading="acking" @click="acknowledgeNotice">
+            已知悉
+          </el-button>
+        </div>
+
         <div :class="bindingClass()">
           <span class="state__dot" />
           <div class="state__text">
@@ -273,6 +315,16 @@ onBeforeUnmount(stopPolling)
             <dd>{{ status.device_models.length ? status.device_models.join('、') : '未配置（不限机型）' }}</dd>
           </div>
           <div class="facts__item">
+            <dt>灰度批次</dt>
+            <dd>
+              {{
+                (status.binding.active?.scope?.device_models ?? []).length
+                  ? status.binding.active?.scope?.device_models?.join('、')
+                  : '全部机型'
+              }}
+            </dd>
+          </div>
+          <div class="facts__item">
             <dt>激活时间</dt>
             <dd>{{ status.binding.active?.activated_at ? formatTime(status.binding.active.activated_at) : '—' }}</dd>
           </div>
@@ -307,6 +359,12 @@ onBeforeUnmount(stopPolling)
             <el-input
               v-model="form.operator"
               placeholder="操作人（写进审计）"
+              class="row__input"
+              clearable
+            />
+            <el-input
+              v-model="form.scope"
+              placeholder="灰度批次机型，逗号分隔；空=全部"
               class="row__input"
               clearable
             />

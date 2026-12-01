@@ -15,12 +15,27 @@ import { request } from '@/api/http'
 // 类型
 // --------------------------------------------------------------------------- //
 
+export interface PackageScope {
+  device_models: string[]
+}
+
 export interface PackageActive {
   package_id: string
   version: string
   activated_at: string
   operator: string
   content_hash?: string
+  /** 灰度批次：空数组表示所有机型 */
+  scope?: PackageScope
+}
+
+/** 安全类变更的通告（severity=security 时必须确认已知悉） */
+export interface PackageNotice {
+  severity: 'normal' | 'security'
+  text?: string
+  acknowledged?: boolean
+  acknowledged_at?: string
+  acknowledged_by?: string
 }
 
 export interface PackageIndex {
@@ -77,6 +92,8 @@ export interface PackageStatus {
   binding: PackageBinding
   /** 有值时表示"已登记、重启后生效" */
   pending?: PendingActivation | null
+  /** 安全通告；非安全类更新时 severity=normal 且 acknowledged=true */
+  notice?: PackageNotice | null
   installed: InstalledPackage[]
   audit: AuditRow[]
 }
@@ -95,6 +112,8 @@ export interface ImportOptions {
   activate?: boolean
   replace?: boolean
   operator?: string
+  /** 灰度批次：只在这些设备型号上激活；空表示全部 */
+  scopeDevices?: string[]
 }
 
 export interface ImportAccepted {
@@ -108,6 +127,16 @@ export interface RollbackResult {
   previous_version: string
   activated_at: string
   unchanged?: boolean
+  scope?: string[]
+  notice_pending?: boolean
+}
+
+export interface AckResult {
+  acknowledged: boolean
+  version?: string
+  acknowledged_at?: string
+  acknowledged_by?: string
+  already?: boolean
 }
 
 // --------------------------------------------------------------------------- //
@@ -126,6 +155,7 @@ export function startPackageImport(file: File, options: ImportOptions = {}): Pro
   form.append('activate', String(options.activate ?? true))
   form.append('replace', String(options.replace ?? false))
   form.append('operator', options.operator ?? '')
+  form.append('scope_devices', (options.scopeDevices ?? []).join(','))
   return request<ImportAccepted>('/admin/package/import', {
     method: 'POST',
     formData: form,
@@ -142,10 +172,14 @@ export function getPackageJob(jobId: string): Promise<PackageJob> {
 }
 
 /** 回滚到指定版本（版本号或包 ID）。 */
-export function rollbackPackage(version: string, operator = ''): Promise<RollbackResult> {
+export function rollbackPackage(
+  version: string,
+  operator = '',
+  scopeDevices: string[] = [],
+): Promise<RollbackResult> {
   return request<RollbackResult>('/admin/package/rollback', {
     method: 'POST',
-    json: { version, operator },
+    json: { version, operator, scope_devices: scopeDevices },
     // 目录切换是秒级；但个别环境会等锁释放
     timeoutMs: 60_000,
   })
@@ -156,5 +190,14 @@ export function listPackageHistory(limit = 20): Promise<AuditRow[]> {
   return request<AuditRow[]>('/admin/package/history', {
     query: { limit },
     timeoutMs: 10_000,
+  })
+}
+
+/** 确认「已知悉」安全通告。 */
+export function ackPackageNotice(operator = '', note = ''): Promise<AckResult> {
+  return request<AckResult>('/admin/package/ack', {
+    method: 'POST',
+    json: { operator, note },
+    timeoutMs: 15_000,
   })
 }
