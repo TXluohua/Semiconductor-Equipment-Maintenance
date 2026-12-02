@@ -26,6 +26,7 @@ const isLoginPage = computed(() => route.path === '/login')
 
 const isAdmin = computed(() => auth.user?.role === 'admin')
 const isOperator = computed(() => auth.user?.role === 'operator')
+const isOem = computed(() => auth.systemRole === 'oem')
 
 const ROLE_LABELS: Record<string, string> = {
   admin: '管理员',
@@ -130,9 +131,10 @@ onMounted(() => void checkHealth())
           <router-link to="/chat" class="app__nav-item">问答</router-link>
           <router-link to="/history" class="app__nav-item">历史会话</router-link>
           <router-link v-if="isAdmin" to="/admin" class="app__nav-item">管理</router-link>
+          <router-link v-if="isAdmin && isOem" to="/publish" class="app__nav-item">发布台</router-link>
         </span>
         <!-- 业务组只对管理员/操作岗开放：普通工程师只做知识库问答 -->
-        <template v-if="isAdmin || isOperator">
+        <template v-if="!isOem && (isAdmin || isOperator)">
           <span class="app__nav-divider" aria-hidden="true" />
           <span class="app__nav-group">
             <router-link to="/plans" class="app__nav-item">维护计划</router-link>

@@ -98,6 +98,18 @@ function onOrderSearch(): void {
   void loadOrders()
 }
 
+function showPending(): void {
+  orderQuery.status = 'submitted'
+  orderOffset.value = 0
+  void loadOrders()
+}
+
+function showAllOrders(): void {
+  orderQuery.status = ''
+  orderOffset.value = 0
+  void loadOrders()
+}
+
 function onOrderReset(): void {
   orderQuery.status = ''
   orderQuery.applicant = ''
@@ -478,6 +490,8 @@ onMounted(() => {
                   clearable
                   @keyup.enter="onOrderSearch"
                 />
+                <el-button size="small" type="warning" plain @click="showPending">待审批</el-button>
+                <el-button size="small" plain @click="showAllOrders">全部</el-button>
                 <el-button size="small" type="primary" :icon="Search" @click="onOrderSearch">
                   搜索
                 </el-button>

@@ -21,11 +21,15 @@ import {
   DOC_CATEGORIES,
   deleteDocument,
   getJob,
+  createUser,
   health,
   listChunks,
   listDocuments,
+  listUsers,
+  patchUser,
   rebuildIndex,
   uploadDocument,
+  type AdminUser,
   type ChunkItem,
   type DocumentItem,
   type HealthResponse,
@@ -84,6 +88,56 @@ const ROLE_LABELS: Record<string, string> = {
 async function doLogout(): Promise<void> {
   await auth.logout()
   await router.replace('/login')
+}
+
+// -------------------------------------------------------------------- 账号管理
+
+const users = ref<AdminUser[]>([])
+const usersLoading = ref(false)
+const creatingUser = ref(false)
+const userForm = reactive({ username: '', password: '', role: 'engineer' })
+
+async function refreshUsers(): Promise<void> {
+  usersLoading.value = true
+  try {
+    users.value = (await listUsers()).items
+  } catch (error) {
+    ElMessage.error(humanizeError(error))
+  } finally {
+    usersLoading.value = false
+  }
+}
+
+async function submitUser(): Promise<void> {
+  if (!userForm.username.trim() || userForm.password.length < 6) {
+    ElMessage.warning('用户名必填，密码至少 6 位')
+    return
+  }
+  creatingUser.value = true
+  try {
+    await createUser({
+      username: userForm.username.trim(),
+      password: userForm.password,
+      role: userForm.role,
+    })
+    ElMessage.success(`已创建 ${userForm.username}`)
+    userForm.username = ''
+    userForm.password = ''
+    await refreshUsers()
+  } catch (error) {
+    ElMessage.error(humanizeError(error))
+  } finally {
+    creatingUser.value = false
+  }
+}
+
+async function toggleUser(row: AdminUser): Promise<void> {
+  try {
+    await patchUser(row.user_id, { enabled: !row.enabled })
+    await refreshUsers()
+  } catch (error) {
+    ElMessage.error(humanizeError(error))
+  }
 }
 
 // -------------------------------------------------------------------- 文档入库
@@ -424,6 +478,72 @@ onBeforeUnmount(stopPolling)
             </el-tag>
             <el-button size="small" text type="primary" @click="doLogout">退出登录</el-button>
           </div>
+        </div>
+      </section>
+
+      <!-- ------------------------------------------------------------ 账号 -->
+      <section class="panel">
+        <div class="panel__head">
+          <div class="panel__head-text">
+            <h2 class="panel__title">账号管理</h2>
+            <p class="panel__desc">
+              子系统管理员在本机建号：工程师只做问答，管理员负责内容、采购与交付。
+              账号停用后立即无法登录（已签发的 Cookie 最多存活 12 小时，可改 AUTH_TTL_HOURS 收紧）。
+            </p>
+          </div>
+          <el-button size="small" :loading="usersLoading" @click="refreshUsers">刷新</el-button>
+        </div>
+
+        <div class="panel__body">
+          <div class="row row--user-create">
+            <el-input v-model="userForm.username" size="small" placeholder="用户名" class="row__field" />
+            <el-input
+              v-model="userForm.password"
+              size="small"
+              type="password"
+              show-password
+              placeholder="初始密码（≥6 位）"
+              class="row__field"
+            />
+            <el-select v-model="userForm.role" size="small" class="row__field--sm">
+              <el-option label="工程师" value="engineer" />
+              <el-option label="操作岗" value="operator" />
+              <el-option label="管理员" value="admin" />
+            </el-select>
+            <el-button size="small" type="primary" :loading="creatingUser" @click="submitUser">
+              创建
+            </el-button>
+          </div>
+
+          <el-table :data="users" size="small" class="users-table">
+            <el-table-column prop="username" label="账号" min-width="140" />
+            <el-table-column label="角色" width="110">
+              <template #default="{ row }">
+                {{ ROLE_LABELS[row.role as string] ?? row.role }}
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag :type="row.enabled ? 'success' : 'info'" size="small" effect="plain">
+                  {{ row.enabled ? '启用' : '停用' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="created_at" label="创建时间" min-width="180" />
+            <el-table-column label="操作" width="110">
+              <template #default="{ row }">
+                <el-button
+                  size="small"
+                  text
+                  :type="row.enabled ? 'danger' : 'primary'"
+                  :disabled="row.user_id === auth.user?.user_id"
+                  @click="toggleUser(row)"
+                >
+                  {{ row.enabled ? '停用' : '启用' }}
+                </el-button>
+              </template>
+            </el-table-column>
+          </el-table>
         </div>
       </section>
 
@@ -791,6 +911,15 @@ onBeforeUnmount(stopPolling)
   flex-wrap: wrap;
   gap: var(--sp-2);
   align-items: center;
+}
+
+.row--user-create {
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-4);
+}
+
+.users-table {
+  margin-top: var(--sp-2);
 }
 
 .row--account {

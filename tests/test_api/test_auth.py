@@ -214,3 +214,21 @@ def test_order_creation_requires_admin(client: TestClient):
     )
     assert admin.status_code == 200
 
+def test_user_management_requires_admin(client: TestClient):
+    """账号管理只有管理员能看/建；工程师 403。"""
+
+    engineer = client.get("/api/admin/users", headers={"X-User-Role": "engineer"})
+    assert engineer.status_code == 403
+
+    admin = client.get("/api/admin/users", headers={"X-User-Role": "admin"})
+    assert admin.status_code == 200
+    assert "items" in admin.json()
+
+    created = client.post(
+        "/api/admin/users",
+        json={"username": f"t_ui_{uuid.uuid4().hex[:6]}", "password": "Passw0rd!", "role": "engineer"},
+        headers={"X-User-Role": "admin"},
+    )
+    assert created.status_code == 201
+    assert created.json()["role"] == "engineer"
+

@@ -332,6 +332,8 @@ class PartOrder(Base):
     device_model: Mapped[str] = mapped_column(String(64), default="")
     purpose: Mapped[str] = mapped_column(String(255), default="")
     applicant: Mapped[str] = mapped_column(String(64), default="")
+    #: 申请人（登录用户 id；0 = 旧数据/匿名）
+    user_id: Mapped[int] = mapped_column(Integer, default=0, index=True)
     #: draft / submitted / approved / rejected / received / cancelled
     status: Mapped[str] = mapped_column(String(16), default="draft", index=True)
     #: 明细：[{code, part, qty, unit, unit_price, amount, is_substitute, basis}]
@@ -467,6 +469,7 @@ async def _ensure_sqlite_columns(conn) -> None:
     additions = (
         ("session_map", "user_id", "ALTER TABLE session_map ADD COLUMN user_id INTEGER DEFAULT 0"),
         ("qa_record", "user_id", "ALTER TABLE qa_record ADD COLUMN user_id INTEGER DEFAULT 0"),
+        ("part_order", "user_id", "ALTER TABLE part_order ADD COLUMN user_id INTEGER DEFAULT 0"),
     )
     for table, column, ddl in additions:
         rows = (await conn.exec_driver_sql(f"PRAGMA table_info({table})")).fetchall()

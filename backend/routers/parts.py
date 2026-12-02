@@ -55,7 +55,7 @@ from ..schemas import (
     SettlementRequest,
     SettlementResponse,
 )
-from . import require_admin, ApiError, get_parts_service, get_trace_id
+from . import require_admin, require_user, ApiError, get_parts_service, get_trace_id
 
 router = APIRouter(tags=["备件商城与采购"])
 
@@ -125,8 +125,10 @@ async def list_orders(
         description="按状态过滤：draft / submitted / approved / rejected / received / cancelled",
     ),
     applicant: str | None = Query(default=None, description="按申请人过滤"),
+    mine: bool = Query(default=False, description="只看自己提交的申请"),
     limit: int = Query(default=20, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    user: AuthUser = Depends(require_user),
     service: Any = Depends(get_parts_service),
     trace_id: str = Depends(get_trace_id),
 ) -> OrderListResponse:
@@ -138,6 +140,8 @@ async def list_orders(
         limit=limit,
         offset=offset,
         trace_id=trace_id,
+        mine=mine,
+        user_pk=user.user_id,
     )
     return OrderListResponse.model_validate(result)
 
@@ -145,7 +149,7 @@ async def list_orders(
 @router.post("/parts/orders", response_model=PartOrderResponse, summary="新建采购申请单")
 async def create_order(
     payload: OrderCreateRequest = Body(..., description="采购明细（替代件必须带台账依据）"),
-    _admin: AuthUser = Depends(require_admin),
+    user: AuthUser = Depends(require_admin),
     service: Any = Depends(get_parts_service),
     trace_id: str = Depends(get_trace_id),
 ) -> PartOrderResponse:
@@ -156,7 +160,12 @@ async def create_order(
     **系统不对供应商发起任何真实下单**，本接口只生成内部申请单。
     """
 
-    result = await service.create_order(payload, trace_id=trace_id)
+    result = await service.create_order(
+        payload,
+        trace_id=trace_id,
+        user_pk=user.user_id,
+        applicant=payload.applicant or user.username,
+    )
     return PartOrderResponse.model_validate(result)
 
 

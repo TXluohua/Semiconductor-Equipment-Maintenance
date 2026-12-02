@@ -215,3 +215,35 @@ export function deleteDocument(docId: number): Promise<DeleteDocumentResult> {
   })
 }
 
+// ------------------------------------------------------------------ 账号管理
+
+export interface AdminUser {
+  user_id: number
+  username: string
+  role: string
+  enabled: boolean
+  created_at?: string
+}
+
+export function listUsers(): Promise<{ items: AdminUser[] }> {
+  return request<{ items: AdminUser[] }>('/admin/users', { timeoutMs: 15_000 })
+}
+
+export function createUser(payload: {
+  username: string
+  password: string
+  role: string
+}): Promise<AdminUser> {
+  return request<AdminUser>('/admin/users', { method: 'POST', json: payload, timeoutMs: 20_000 })
+}
+
+export function patchUser(
+  userId: number,
+  payload: { role?: string; enabled?: boolean },
+): Promise<AdminUser> {
+  return request<AdminUser>(`/admin/users/${userId}`, {
+    method: 'PATCH',
+    json: payload,
+    timeoutMs: 15_000,
+  })
+}

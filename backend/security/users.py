@@ -96,3 +96,25 @@ async def bootstrap_admin() -> str | None:
     await create_user(username, password, role="admin")
     logger.warning("首次启动：已创建管理员账号 %s（请尽快修改密码/环境变量）", username)
     return username
+
+
+async def update_user(
+    user_id: int,
+    *,
+    role: str | None = None,
+    enabled: bool | None = None,
+) -> dict:
+    """改角色 / 停用账号（不能把自己停用，防止把管理员锁死）。"""
+
+    if role is not None and role not in ROLES:
+        raise ValueError(f"角色必须是 {ROLES} 之一")
+    async with db.session_scope() as session:
+        row = await session.get(db.User, user_id)
+        if row is None:
+            raise ValueError(f"用户不存在：{user_id}")
+        if role is not None:
+            row.role = role
+        if enabled is not None:
+            row.enabled = enabled
+        await session.flush()
+        return {"user_id": row.id, "username": row.username, "role": row.role, "enabled": bool(row.enabled)}

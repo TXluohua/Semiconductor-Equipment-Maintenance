@@ -14,6 +14,8 @@ export interface CurrentUser {
   username: string
   role: Role
   auth_enforced?: boolean
+  system_role?: 'customer' | 'oem'
+  enable_training?: boolean
 }
 
 export interface LoginResult {

@@ -561,7 +561,13 @@ async def _next_order_no(session: AsyncSession) -> str:
         seq += 1
 
 
-async def create_order(payload: OrderCreateRequest, *, trace_id: str) -> dict:
+async def create_order(
+    payload: OrderCreateRequest,
+    *,
+    trace_id: str,
+    user_pk: int = 0,
+    applicant: str = "",
+) -> dict:
     """新建采购申请单（POST /parts/orders），状态 `draft`。
 
     只落**内部申请单**：每条明细逐条回台账校验编码与替代件依据，
@@ -584,7 +590,8 @@ async def create_order(payload: OrderCreateRequest, *, trace_id: str) -> dict:
             order_no=await _next_order_no(session),
             device_model=str(payload.device_model or "").strip(),
             purpose=str(payload.purpose or "").strip(),
-            applicant=str(payload.applicant or "").strip(),
+            applicant=(applicant or payload.applicant or "").strip(),
+            user_id=int(user_pk or 0),
             status="draft",
             items=items,
             total_amount=total_amount,
@@ -612,6 +619,8 @@ async def list_orders(
     limit: int,
     offset: int,
     trace_id: str,
+    mine: bool = False,
+    user_pk: int = 0,
 ) -> dict:
     """采购申请单列表（GET /parts/orders），按 id 倒序（新的在前）。"""
 
@@ -622,6 +631,8 @@ async def list_orders(
         conditions.append(PartOrder.status == status.strip())
     if applicant:
         conditions.append(PartOrder.applicant == applicant.strip())
+    if mine and user_pk:
+        conditions.append(PartOrder.user_id == user_pk)
 
     async with db.session_scope() as session:
         total = int(

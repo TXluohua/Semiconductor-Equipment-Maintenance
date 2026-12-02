@@ -81,6 +81,8 @@ async def me(user: AuthUser = Depends(require_user)) -> dict[str, Any]:
         "username": user.username,
         "role": user.role,
         "auth_enforced": settings.auth_enforce,
+        "system_role": settings.system_role,
+        "enable_training": settings.enable_training,
     }
 
 

@@ -265,3 +265,30 @@ export function flushReceipts(): Promise<{ status: string; sent: number; failed:
     { method: 'POST', timeoutMs: 60_000 },
   )
 }
+
+export interface PublishOptions {
+  version: string
+  devices: string[]
+  severity: 'normal' | 'security'
+  notice: string
+  summary: string
+}
+
+export interface PublishResult {
+  version: string
+  file: string
+  sha256: string
+  docs: number
+  download_url: string
+  latest: Record<string, unknown>
+  operator: string
+}
+
+/** 主系统发布：把已上传文档打成签名包并生成 latest.json。 */
+export function publishPackage(payload: PublishOptions): Promise<PublishResult> {
+  return request<PublishResult>('/admin/package/publish', {
+    method: 'POST',
+    json: payload,
+    timeoutMs: 180_000,
+  })
+}

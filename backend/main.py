@@ -50,11 +50,6 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         settings.debug,
     )
 
-    report = await warm_up()
-    if not report.ok:
-        # 不阻止启动：健康检查会如实报 degraded（对齐开发文档 R7 的降级原则）
-        logger.warning("服务以降级状态启动，详见 GET %s/health", settings.api_prefix)
-
     # 待生效的知识包切换：导入/回滚时若索引目录被占用，会登记 pending.json，
     # 这里在绑定自检之前完成切换，保证"重启即生效"而不是让用户手动再点一次。
     # 首次部署引导：库里没有账号且设置了 BOOTSTRAP_ADMIN_PASSWORD 时创建管理员
@@ -74,6 +69,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             logger.info("已应用待生效的知识包切换：%s", applied.get("active_version"))
     except Exception:  # noqa: BLE001 - 启动流程不因残留请求失败
         logger.exception("应用待生效知识包切换失败")
+
+    report = await warm_up()
+    if not report.ok:
+        # 不阻止启动：健康检查会如实报 degraded（对齐开发文档 R7 的降级原则）
+        logger.warning("服务以降级状态启动，详见 GET %s/health", settings.api_prefix)
 
     # 知识包版本三绑定自检：托管部署下，索引必须与已激活的包一致。
     # 未安装任何包（没有 active.json）时跳过，开发期仍可手搓索引。

@@ -12,6 +12,8 @@ import { login as apiLogin, logout as apiLogout, me as apiMe, type Role } from '
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<{ user_id: number; username: string; role: Role } | null>(null)
+  const systemRole = ref<'customer' | 'oem'>('customer')
+  const enableTraining = ref(false)
   const loading = ref(false)
   const initialized = ref(false)
 
@@ -23,6 +25,8 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       const data = await apiMe()
       user.value = { user_id: data.user_id, username: data.username, role: data.role }
+      systemRole.value = data.system_role ?? 'customer'
+      enableTraining.value = Boolean(data.enable_training)
       return true
     } catch {
       user.value = null
@@ -47,5 +51,16 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  return { user, loading, initialized, isAdmin, role, fetchMe, login, logout }
+  return {
+    user,
+    loading,
+    initialized,
+    isAdmin,
+    role,
+    systemRole,
+    enableTraining,
+    fetchMe,
+    login,
+    logout,
+  }
 })

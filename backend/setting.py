@@ -78,6 +78,12 @@ class Settings(BaseSettings):
     package_strict: bool = True
     #: 本机适用的设备型号（用于包适用性校验；空列表表示不限）
     device_models: list[str] = []
+    # ---------------------------------------------------------------- 部署形态
+    #: customer = 客户子系统（交付接收、采购、日常使用）；oem = 原厂主系统（发布知识包、收执）
+    system_role: str = "customer"
+    #: 考核认证模块（与问答主线弱相关，默认不在导航展示；需要时开）
+    enable_training: bool = False
+
     # ---------------------------------------------------------------- 登录
     #: Cookie 签名密钥；留空则首次自动生成并落盘到 data/auth_secret
     auth_secret: str = ""

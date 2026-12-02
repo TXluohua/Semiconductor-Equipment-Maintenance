@@ -22,6 +22,8 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Header, Query, UploadFile, status
 
+from pydantic import BaseModel
+
 from ..schemas import (
     ChunkListResponse,
     DocumentListResponse,
@@ -32,6 +34,8 @@ from ..schemas import (
 )
 from . import ApiError, get_chat_service, get_kb_service, get_trace_id, require_admin
 from ..security.auth import AuthUser
+from ..security.users import create_user as create_user_account
+from ..security.users import list_users, update_user
 
 router = APIRouter(tags=["管理"])
 
@@ -195,3 +199,48 @@ async def delete_document(
         doc_id, user_role=user.role, purge_chunks=purge_chunks, trace_id=trace_id
     )
 
+
+# --------------------------------------------------------------------------- #
+# 账号管理（子系统管理员在本地建号；主公司不远程建号）
+# --------------------------------------------------------------------------- #
+
+
+class UserCreateBody(BaseModel):
+    username: str
+    password: str
+    role: str = "engineer"
+
+
+class UserPatchBody(BaseModel):
+    role: str | None = None
+    enabled: bool | None = None
+
+
+@router.get("/admin/users", summary="账号列表")
+async def admin_list_users(user: AuthUser = Depends(require_admin)) -> dict[str, Any]:
+    return {"items": await list_users()}
+
+
+@router.post("/admin/users", status_code=status.HTTP_201_CREATED, summary="创建账号")
+async def admin_create_user(
+    payload: UserCreateBody,
+    user: AuthUser = Depends(require_admin),
+) -> dict[str, Any]:
+    try:
+        return await create_user_account(payload.username, payload.password, role=payload.role)
+    except (ValueError, RuntimeError) as exc:
+        raise ApiError(400, "USER_INVALID", str(exc)) from exc
+
+
+@router.patch("/admin/users/{user_id}", summary="改角色 / 停用账号")
+async def admin_patch_user(
+    user_id: int,
+    payload: UserPatchBody,
+    user: AuthUser = Depends(require_admin),
+) -> dict[str, Any]:
+    if user_id == user.user_id and payload.enabled is False:
+        raise ApiError(400, "USER_SELF_DISABLE", "不能停用当前登录账号")
+    try:
+        return await update_user(user_id, role=payload.role, enabled=payload.enabled)
+    except ValueError as exc:
+        raise ApiError(404, "USER_NOT_FOUND", str(exc)) from exc

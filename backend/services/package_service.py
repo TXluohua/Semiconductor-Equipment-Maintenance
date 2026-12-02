@@ -124,6 +124,7 @@ async def install(
             replace=replace,
             operator=operator,
             scope_devices=scope_devices,
+            scope_percentage=scope_percentage,
         )
     except PackageError as exc:
         raise ServiceError(
@@ -302,6 +303,7 @@ async def _run_install(
     replace: bool,
     operator: str,
     scope_devices: list[str] | None = None,
+    scope_percentage: int | None = None,
 ) -> None:
     job.status, job.progress, job.message = "running", 0.1, "校验签名与文件哈希…"
     try:
@@ -313,6 +315,7 @@ async def _run_install(
             replace=replace,
             operator=operator,
             scope_devices=scope_devices,
+            scope_percentage=scope_percentage,
         )
         job.status, job.progress, job.message = "succeeded", 1.0, "导入完成"
         job.result = result
@@ -345,6 +348,7 @@ async def start_install(
     replace: bool = False,
     operator: str = "",
     scope_devices: list[str] | None = None,
+    scope_percentage: int | None = None,
     trace_id: str = "",
 ) -> str:
     """提交导入任务，返回 job_id。"""
@@ -366,6 +370,7 @@ async def start_install(
             replace=replace,
             operator=operator,
             scope_devices=scope_devices,
+            scope_percentage=scope_percentage,
         )
     )
     return job.job_id

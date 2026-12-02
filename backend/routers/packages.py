@@ -7,13 +7,19 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import shutil
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import ApiError, get_package_service, get_trace_id, require_admin, require_user
+from ..packaging import build_package
 from ..security.auth import AuthUser
+from . import ApiError, get_package_service, get_trace_id, require_admin, require_user
 
 router = APIRouter(tags=["知识包"])
 
@@ -189,3 +195,99 @@ async def history_endpoint(
     trace_id: str = Depends(get_trace_id),
 ) -> list[dict[str, Any]]:
     return await service.history(limit=limit, trace_id=trace_id)
+
+
+class PublishRequest(BaseModel):
+    version: str = Field(min_length=1, description="版本号，如 2026.12.1")
+    devices: list[str] = Field(default_factory=list, description="适用设备型号；空=不限")
+    severity: str = Field(default="normal", description="normal / security")
+    notice: str = Field(default="", description="安全通告正文")
+    summary: str = Field(default="", description="变更摘要")
+
+
+def _release_dir() -> Path:
+    from ..setting import get_settings
+
+    root = Path(get_settings().package_dir) / "releases"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+@router.post("/admin/package/publish", summary="打包并生成发布源（主系统）")
+async def publish_package(
+    payload: PublishRequest,
+    user: AuthUser = Depends(require_admin),
+) -> dict[str, Any]:
+    """把已上传的文档打成签名知识包，并写 latest.json（同步脚本直接可用）。
+
+    私钥必须在主系统配置；客户子系统没有私钥，调用会失败。
+    """
+
+    from ..setting import get_settings
+
+    settings = get_settings()
+    key = str(settings.package_private_key or "")
+    if not key or not Path(key).is_file():
+        raise ApiError(400, "PACKAGE_KEY_MISSING", "未配置打包私钥（PACKAGE_PRIVATE_KEY），不能发布")
+
+    # 只用上传目录里的文档文件，避免把图片/临时文件打进去
+    source = Path(settings.upload_dir)
+    docs_dir = _release_dir() / f"src-{payload.version}"
+    if docs_dir.exists():
+        shutil.rmtree(docs_dir, ignore_errors=True)
+    docs_dir.mkdir(parents=True, exist_ok=True)
+    allowed = {".md", ".markdown", ".txt", ".pdf", ".docx", ".pptx", ".xlsx"}
+    count = 0
+    for path in source.rglob("*") if source.exists() else []:
+        if path.is_file() and path.suffix.lower() in allowed:
+            shutil.copy2(path, docs_dir / path.name)
+            count += 1
+    if not count:
+        raise ApiError(400, "PACKAGE_NO_DOCS", "上传目录里没有可打包的文档")
+
+    result = build_package(
+        docs_dir,
+        _release_dir(),
+        version=payload.version,
+        private_key=key,
+        applicable_devices=payload.devices,
+        summary=payload.summary,
+        severity=payload.severity,
+        notice=payload.notice,
+    )
+    sha = hashlib.sha256(result.path.read_bytes()).hexdigest()
+    latest = {
+        "schema_version": "1.0",
+        "latest": {
+            "version": payload.version,
+            "file": result.path.name,
+            "sha256": sha,
+            "notes": payload.summary,
+        },
+    }
+    (_release_dir() / "latest.json").write_text(
+        json.dumps(latest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return {
+        "version": payload.version,
+        "file": result.path.name,
+        "sha256": sha,
+        "docs": count,
+        "download_url": f"/admin/package/download/{result.path.name}",
+        "latest": latest["latest"],
+        "operator": user.username,
+    }
+
+
+@router.get("/admin/package/download/{name}", summary="下载发布包")
+async def download_package(
+    name: str,
+    user: AuthUser = Depends(require_admin),
+) -> FileResponse:
+    """从 releases 目录下载已发布的 zip（文件名白名单校验，防目录穿越）。"""
+
+    safe = Path(name).name
+    path = _release_dir() / safe
+    if not path.is_file() or path.suffix != ".zip":
+        raise ApiError(404, "PACKAGE_FILE_NOT_FOUND", f"发布包不存在：{safe}")
+    return FileResponse(path, media_type="application/zip", filename=safe)
