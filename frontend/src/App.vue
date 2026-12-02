@@ -24,6 +24,9 @@ const auth = useAuthStore()
 
 const isLoginPage = computed(() => route.path === '/login')
 
+const isAdmin = computed(() => auth.user?.role === 'admin')
+const isOperator = computed(() => auth.user?.role === 'operator')
+
 const ROLE_LABELS: Record<string, string> = {
   admin: '管理员',
   engineer: '工程师',
@@ -126,16 +129,17 @@ onMounted(() => void checkHealth())
         <span class="app__nav-group">
           <router-link to="/chat" class="app__nav-item">问答</router-link>
           <router-link to="/history" class="app__nav-item">历史会话</router-link>
-          <router-link to="/admin" class="app__nav-item">管理</router-link>
+          <router-link v-if="isAdmin" to="/admin" class="app__nav-item">管理</router-link>
         </span>
-        <!-- 业务组与问答组是两条独立链路：不共享会话、不走 SSE、也不依赖问答链路是否可用 -->
-        <span class="app__nav-divider" aria-hidden="true" />
-        <span class="app__nav-group">
-          <router-link to="/plans" class="app__nav-item">维护计划</router-link>
-          <router-link to="/parts" class="app__nav-item">备件商城</router-link>
-          <router-link to="/procurement" class="app__nav-item">采购结算</router-link>
-          <router-link to="/training" class="app__nav-item">考核认证</router-link>
-        </span>
+        <!-- 业务组只对管理员/操作岗开放：普通工程师只做知识库问答 -->
+        <template v-if="isAdmin || isOperator">
+          <span class="app__nav-divider" aria-hidden="true" />
+          <span class="app__nav-group">
+            <router-link to="/plans" class="app__nav-item">维护计划</router-link>
+            <router-link v-if="isAdmin" to="/parts" class="app__nav-item">备件商城</router-link>
+            <router-link v-if="isAdmin" to="/procurement" class="app__nav-item">采购结算</router-link>
+          </span>
+        </template>
       </nav>
 
       <div class="app__status">

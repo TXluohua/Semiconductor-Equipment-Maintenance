@@ -145,6 +145,7 @@ async def list_orders(
 @router.post("/parts/orders", response_model=PartOrderResponse, summary="新建采购申请单")
 async def create_order(
     payload: OrderCreateRequest = Body(..., description="采购明细（替代件必须带台账依据）"),
+    _admin: AuthUser = Depends(require_admin),
     service: Any = Depends(get_parts_service),
     trace_id: str = Depends(get_trace_id),
 ) -> PartOrderResponse:

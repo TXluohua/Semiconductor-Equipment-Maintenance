@@ -42,32 +42,32 @@ const routes: RouteRecordRaw[] = [
     path: '/admin',
     name: 'admin',
     component: () => import('@/views/AdminView.vue'),
-    meta: { title: '管理' },
+    meta: { title: '管理', roles: ['admin'] },
   },
   // ---------------- 业务组：与问答完全独立的四个功能页 ----------------
   {
     path: '/plans',
     name: 'plans',
     component: () => import('@/views/PlanView.vue'),
-    meta: { title: '维护计划', group: 'biz' },
+    meta: { title: '维护计划', group: 'biz', roles: ['admin', 'operator'] },
   },
   {
     path: '/parts',
     name: 'parts',
     component: () => import('@/views/PartsView.vue'),
-    meta: { title: '备件商城', group: 'biz' },
+    meta: { title: '备件商城', group: 'biz', roles: ['admin'] },
   },
   {
     path: '/procurement',
     name: 'procurement',
     component: () => import('@/views/ProcurementView.vue'),
-    meta: { title: '采购结算', group: 'biz' },
+    meta: { title: '采购结算', group: 'biz', roles: ['admin'] },
   },
   {
     path: '/training',
     name: 'training',
     component: () => import('@/views/TrainingView.vue'),
-    meta: { title: '考核认证', group: 'biz' },
+    meta: { title: '考核认证', group: 'biz', roles: ['admin'] },
   },
   // 兜底：未知路径回问答页，而不是留一个空白页
   { path: '/:pathMatch(.*)*', redirect: '/chat' },
@@ -86,8 +86,15 @@ router.beforeEach(async (to) => {
   if (!auth.initialized) {
     await auth.fetchMe()
   }
-  if (auth.user) return true
-  return { path: '/login', query: { redirect: to.fullPath } }
+  if (!auth.user) {
+    return { path: '/login', query: { redirect: to.fullPath } }
+  }
+  const roles = to.meta.roles as string[] | undefined
+  if (roles && !roles.includes(auth.user.role)) {
+    // 没有该页面权限：回问答页，而不是给一个白屏或 403 页
+    return { path: '/chat' }
+  }
+  return true
 })
 
 router.afterEach((to) => {

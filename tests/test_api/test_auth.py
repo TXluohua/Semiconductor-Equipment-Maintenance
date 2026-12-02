@@ -199,3 +199,18 @@ def test_sessions_are_scoped_to_owner(client: TestClient):
         assert found is None, "别人的会话应表现为不存在"
     finally:
         asyncio.run(cleanup())
+
+def test_order_creation_requires_admin(client: TestClient):
+    """普通工程师不能建采购单（只有管理员/子系统管理员可以申购）。"""
+
+    engineer = client.post(
+        "/api/parts/orders", json={"items": []}, headers={"X-User-Role": "engineer"}
+    )
+    assert engineer.status_code == 403
+    assert engineer.json()["code"] == "PERMISSION_DENIED"
+
+    admin = client.post(
+        "/api/parts/orders", json={"items": []}, headers={"X-User-Role": "admin"}
+    )
+    assert admin.status_code == 200
+

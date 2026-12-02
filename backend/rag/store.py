@@ -229,7 +229,9 @@ class SentenceTransformerEmbedder:
             def load() -> Any:
                 from sentence_transformers import SentenceTransformer
 
-                return SentenceTransformer(self.model)
+                from ..setting import get_settings
+
+                return SentenceTransformer(self.model, device=get_settings().model_device)
 
             self._model = await asyncio.to_thread(load)
             self._dim = int(self._model.get_sentence_embedding_dimension())

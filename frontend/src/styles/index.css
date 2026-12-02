@@ -635,3 +635,8 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* 全局消息提示避开顶栏：Element Plus 默认 top:20px，会压在 60px 的导航上 */
+.el-message {
+  top: calc(var(--app-header-h) + 12px) !important;
+}

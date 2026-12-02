@@ -295,10 +295,11 @@ class CrossEncoderReranker:
 
     name = "cross-encoder"
 
-    def __init__(self, model: str, *, offline: bool = True) -> None:
+    def __init__(self, model: str, *, offline: bool = True, device: str = "cpu") -> None:
         # 支持「仓库名」与「项目内模型目录路径」两种写法（见 resolve_model_ref）
         self.model = resolve_model_ref(model, get_settings().model_dir)
         self.offline = offline
+        self.device = device
         self._model: Any = None
         self._lock = asyncio.Lock()
         self.smoke_test_passed: bool | None = None
@@ -312,7 +313,7 @@ class CrossEncoderReranker:
             def load() -> Any:
                 from sentence_transformers import CrossEncoder
 
-                return CrossEncoder(self.model)
+                return CrossEncoder(self.model, device=self.device)
 
             self._model = await asyncio.to_thread(load)
             ok = await self._smoke_test()
@@ -428,8 +429,16 @@ async def create_reranker(settings: Settings | None = None) -> CrossEncoderReran
     if choice == "lexical":
         return LexicalReranker()
     if choice == "cross-encoder":
-        return CrossEncoderReranker(settings.rerank_model, offline=settings.embedding_offline)
-    reranker = CrossEncoderReranker(settings.rerank_model, offline=settings.embedding_offline)
+        return CrossEncoderReranker(
+            settings.rerank_model,
+            offline=settings.embedding_offline,
+            device=settings.model_device,
+        )
+    reranker = CrossEncoderReranker(
+        settings.rerank_model,
+        offline=settings.embedding_offline,
+        device=settings.model_device,
+    )
     try:  # pragma: no cover - 依赖本机模型缓存
         await reranker._ensure()
         return reranker

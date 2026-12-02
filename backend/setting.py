@@ -157,6 +157,9 @@ class Settings(BaseSettings):
     #: 本地向量化模型：HuggingFace 仓库名，或**绝对路径**（指向已部署的模型目录）
     embedding_model: str = "BAAI/bge-large-zh-v1.5"
     #: 只允许用本地模型、不发起下载（无外网环境必须为 True；默认即纯本地）
+    #: 模型推理设备：cpu / cuda / cuda:0。默认 cpu —— 交付机不一定有 GPU，
+    #: 且 GPU 被其它进程占满时（实测显存 7.8/8.2GB）会退化成极慢甚至 OOM。
+    model_device: str = "cpu"
     embedding_offline: bool = True
     #: 本地模型目录：HF_HOME 指向此处 —— 模型落在项目内，不写用户家目录。
     #: 部署（Docker / 换机）只需同步这一个目录，或在构建阶段下载一次。
