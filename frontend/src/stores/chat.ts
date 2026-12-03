@@ -20,6 +20,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
 import { ApiError, humanizeError, isApiError } from '@/api/http'
+import { useAuthStore } from '@/stores/auth'
 import {
   IMAGE_MAX_COUNT,
   QUESTION_MAX_LEN,
@@ -114,6 +115,7 @@ export const useChatStore = defineStore('chat', () => {
   const pendingImages = ref<UploadedImage[]>([])
   /** 本轮的检索过滤条件（接口文档 §4.3） */
   const mode = ref<'qa' | 'training'>('qa')
+  const deviceNo = ref<string>('')
   const deviceModel = ref<string>('')
   const category = ref<string>('')
 
@@ -190,6 +192,16 @@ export const useChatStore = defineStore('chat', () => {
     const text = question.trim()
     if (!text) return
     if (streaming.value) return
+    // 客户子系统必须先选设备编号：故障记忆与申报都挂在这个编号上
+    if (!deviceNo.value) {
+      const auth = useAuthStore()
+      if (auth.systemRole !== 'oem') {
+        throw new ApiError({
+          code: 'DEVICE_REQUIRED',
+          message: '请先选择设备编号，再提问。',
+        })
+      }
+    }
     if (text.length > QUESTION_MAX_LEN) {
       throw new ApiError({
         code: 'QUESTION_TOO_LONG',
@@ -266,6 +278,7 @@ export const useChatStore = defineStore('chat', () => {
         session_id: sessionStore.currentSessionId,
         image_ids: imageIds,
         mode: mode.value,
+        device_no: deviceNo.value || undefined,
         device_model: deviceModel.value.trim() || null,
         category: category.value.trim() || null,
       },
@@ -433,6 +446,7 @@ export const useChatStore = defineStore('chat', () => {
     pageError,
     pendingImages,
     mode,
+    deviceNo,
     deviceModel,
     category,
     canSend,

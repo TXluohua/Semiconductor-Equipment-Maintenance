@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -33,6 +34,7 @@ from ..agents.agent_factory import astream
 from ..agents.state import Citation
 from ..rag.access import reset_current_role, set_current_role
 from ..memory import session_registry
+from .device_service import get_device, record_fault
 from ..schemas import (
     ChatRequest,
     CitationsEvent,
@@ -187,6 +189,14 @@ async def stream_answer(
         )
         return
 
+    # 设备编号校验：客户子系统提问必须带设备，编号不存在直接报错（不浪费一次检索）
+    if payload.device_no:
+        try:
+            await get_device(payload.device_no)
+        except ServiceError as exc:
+            yield sse("error", ErrorEvent(code=exc.code, message=exc.message).model_dump())
+            return
+
     yield sse(
         "meta",
         MetaEvent(session_id=ref.session_id, trace_id=trace_id, ts=now_iso()).model_dump(),
@@ -201,9 +211,17 @@ async def stream_answer(
     # 检索即鉴权（FR-11）：把本次请求的角色放进 ContextVar，
     # 检索节点与工具层（kb_search / kb_search_expand）都从这里读，避免逐层传参漏掉。
     role_token = set_current_role(user_role)
+    # 设备编号只用于长期记忆，不参与检索：用户常写成「ETCH-001 的 O-ring 周期」，
+    # 编号在手册里不存在，带着它检索会直接把答案打成「未覆盖」。
+    query_text = payload.question
+    if payload.device_no:
+        stripped = re.sub(re.escape(payload.device_no), " ", query_text, flags=re.IGNORECASE)
+        stripped = stripped.strip(" ，,、:：")
+        if stripped:
+            query_text = stripped
     try:
         async for chunk in astream(
-            payload.question,
+            query_text,
             session_id=ref.session_id,
             image_ids=payload.image_ids,
             history=history,
@@ -269,6 +287,7 @@ async def stream_answer(
         if user_pk:
             persist_kwargs["user_pk"] = user_pk
         qa_id = await _persist_qa(ref, payload, final, **persist_kwargs)
+        await _remember_device_fault(payload, final, user_id=user_id)
 
         done_payload = DoneEvent(
             status=final.get("status") or "NOT_COVERED",
@@ -288,11 +307,33 @@ async def stream_answer(
         if user_pk:
             fault_kwargs["user_pk"] = user_pk
         await _persist_qa(ref, payload, final, **fault_kwargs)
+        await _remember_device_fault(payload, final, user_id=user_id)
 
 
 # --------------------------------------------------------------------------- #
 # 落库
 # --------------------------------------------------------------------------- #
+
+
+async def _remember_device_fault(
+    payload: ChatRequest, final: dict[str, Any], *, user_id: str
+) -> None:
+    """把这次问答写进设备长期记忆（失败静默，不影响回答）。"""
+
+    if not payload.device_no:
+        return
+    try:
+        await record_fault(
+            payload.device_no,
+            kind="qa",
+            question=payload.question,
+            answer=str(final.get("answer") or ""),
+            status_label=str(final.get("status") or ""),
+            confidence=float(final.get("confidence") or 0),
+            recorded_by=user_id,
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("设备故障记忆写入失败", exc_info=True)
 
 
 async def _persist_qa(

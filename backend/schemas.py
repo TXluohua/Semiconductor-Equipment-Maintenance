@@ -99,6 +99,7 @@ class ChatRequest(BaseModel):
     session_id: str | None = Field(default=None, description="缺省则新建会话")
     image_ids: list[str] = Field(default_factory=list, description="图片 ID，先经上传接口获得")
     mode: Literal["qa", "training"] = Field(default="qa", description="qa 问答 / training 培训讲解")
+    device_no: str | None = Field(default=None, description="设备编号（客户子系统必填，用于故障记忆）")
     device_model: str | None = Field(default=None, description="设备型号，用于元数据过滤")
     category: str | None = Field(default=None, description="分类过滤：设备维护 / 工艺 / 标准")
 

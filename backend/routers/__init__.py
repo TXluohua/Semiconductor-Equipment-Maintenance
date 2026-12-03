@@ -195,6 +195,14 @@ def require_user(
     raise ApiError(401, "UNAUTHORIZED", "请先登录：POST /api/auth/login")
 
 
+def require_customer(user: AuthUser = Depends(require_user)) -> AuthUser:
+    """设备面板只对客户子系统开放：主公司部署（oem）不展示、也不允许调用。"""
+
+    if get_settings().system_role == "oem":
+        raise ApiError(403, "DEVICE_PANEL_OEM", "设备面板只在客户子系统开放")
+    return user
+
+
 def require_admin(user: AuthUser = Depends(require_user)) -> AuthUser:
     """要求管理员角色（写操作/交付操作）。"""
 
@@ -365,13 +373,14 @@ def register_routers() -> APIRouter:
     因此这里整体放在固定路径路由之后挂载即可。
     """
 
-    from . import admin, auth, chat, packages, parts, plans, training
+    from . import admin, auth, chat, devices, packages, parts, plans, training
 
     api_router.include_router(auth.router)
     api_router.include_router(chat.router)
     # 业务路由统一要求登录：读接口也不能匿名（否则知识库之外的业务数据裸奔）。
     # 写操作再各自叠加 require_admin。
     guarded = [Depends(require_user)]
+    api_router.include_router(devices.router, dependencies=guarded)
     api_router.include_router(admin.router, dependencies=guarded)
     api_router.include_router(packages.router, dependencies=guarded)
     api_router.include_router(plans.router, dependencies=guarded)

@@ -41,6 +41,8 @@ export interface ChatRequest {
   image_ids?: string[]
   /** qa 问答 / training 培训分层讲解（FR-09） */
   mode?: 'qa' | 'training'
+  /** 设备编号（客户子系统必填，用于故障长期记忆） */
+  device_no?: string | null
   /** 设备型号，用于元数据过滤（FR-03） */
   device_model?: string | null
   /** 分类过滤：设备维护 / 工艺 / 标准 */

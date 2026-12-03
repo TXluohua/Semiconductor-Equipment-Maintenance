@@ -153,6 +153,57 @@ class QaFeedback(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_utcnow, index=True)
 
 
+class Device(Base):
+    """设备台账（子公司购入设备时编号）。
+
+    故障记录、返厂维修都挂在这个编号上；工程师提问时必须先选设备。
+    """
+
+    __tablename__ = "device"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    device_no: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    model: Mapped[str] = mapped_column(String(64), default="")
+    site: Mapped[str] = mapped_column(String(128), default="")
+    #: active / repair（返厂中）/ retired
+    status: Mapped[str] = mapped_column(String(16), default="active", index=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_utcnow)
+
+
+class DeviceFault(Base):
+    """设备故障记录（长期记忆）：每次问答/申报/返厂都留一条。"""
+
+    __tablename__ = "device_fault"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    device_no: Mapped[str] = mapped_column(String(64), index=True)
+    #: qa=问答自动记录 / report=故障申报 / return=返厂维修
+    kind: Mapped[str] = mapped_column(String(16), default="qa")
+    question: Mapped[str] = mapped_column(LongText, default="")
+    answer: Mapped[str] = mapped_column(LongText, default="")
+    status_label: Mapped[str] = mapped_column(String(16), default="")
+    confidence: Mapped[float] = mapped_column(Float, default=0.0)
+    note: Mapped[str] = mapped_column(LongText, default="")
+    recorded_by: Mapped[str] = mapped_column(String(64), default="")
+    occurred_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_utcnow, index=True)
+
+
+class Handoff(Base):
+    """转人工：Agent 处理不了时，工单转给本家公司（人工客服）。"""
+
+    __tablename__ = "handoff"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ticket_no: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    device_no: Mapped[str] = mapped_column(String(64), default="", index=True)
+    session_id: Mapped[str] = mapped_column(String(64), default="")
+    question: Mapped[str] = mapped_column(LongText, default="")
+    #: pending / connected / closed
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_utcnow, index=True)
+
+
 class QuestionStat(Base):
     """高频问题统计（FR-09 本期交付：高频问题记录）。
 

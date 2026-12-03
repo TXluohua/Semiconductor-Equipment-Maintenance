@@ -9,20 +9,55 @@
  * 每条消息各持一个会产生 N 个隐藏抽屉实例，且同时只能看一个。
  */
 import { ElMessage } from 'element-plus'
-import { onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import type { Citation } from '@/api/chat'
 import { humanizeError } from '@/api/http'
 import ChatInput from '@/components/chat/ChatInput.vue'
 import MessageList from '@/components/chat/MessageList.vue'
+import DevicePanel from '@/components/device/DevicePanel.vue'
+import { listDevices, type DeviceItem } from '@/api/devices'
+import { humanizeError as humanize } from '@/api/http'
+import { useAuthStore } from '@/stores/auth'
 import SourceDrawer from '@/components/citation/SourceDrawer.vue'
 import { abortActiveStream, useChatStore } from '@/stores/chat'
 import { useSessionStore } from '@/stores/session'
 
 const chatStore = useChatStore()
 const sessionStore = useSessionStore()
+const auth = useAuthStore()
 const router = useRouter()
+
+const isCustomer = computed(() => auth.systemRole !== 'oem')
+const devices = ref<DeviceItem[]>([])
+const devicesLoading = ref(false)
+
+/** 侧栏「转人工」预填最近一次提问 */
+const lastQuestion = computed(() => {
+  const last = [...chatStore.messages].reverse().find((item) => item.role === 'user')
+  return last?.content ?? ''
+})
+
+async function loadDevices(): Promise<void> {
+  if (!isCustomer.value) return
+  devicesLoading.value = true
+  try {
+    devices.value = (await listDevices()).items
+    // 只有一个设备时直接选中，少一步操作
+    if (!chatStore.deviceNo && devices.value.length === 1) {
+      chatStore.deviceNo = devices.value[0].device_no
+    }
+  } catch (error) {
+    ElMessage.error(humanize(error))
+  } finally {
+    devicesLoading.value = false
+  }
+}
+
+onMounted(() => {
+  void loadDevices()
+})
 
 const drawerVisible = ref(false)
 const activeCitation = ref<Citation | null>(null)
@@ -71,14 +106,30 @@ onBeforeUnmount(() => {
     <div class="chat-view__bar">
       <div class="chat-view__bar-inner">
         <div class="chat-view__title">
-          <span class="chat-view__title-text">
-            {{ sessionStore.currentTitle || (sessionStore.currentSessionId ? '当前会话' : '新会话') }}
-          </span>
+          <span class="chat-view__title-text">智能助手</span>
           <span v-if="sessionStore.currentSessionId" class="chat-view__sid text-mono">
             {{ sessionStore.currentSessionId }}
           </span>
         </div>
         <div class="chat-view__bar-actions">
+          <el-select
+            v-if="isCustomer"
+            v-model="chatStore.deviceNo"
+            class="chat-view__device"
+            size="small"
+            filterable
+            allow-create
+            default-first-option
+            :loading="devicesLoading"
+            placeholder="选择设备编号（必填）"
+          >
+            <el-option
+              v-for="item in devices"
+              :key="item.device_no"
+              :label="`${item.device_no}${item.model ? ' · ' + item.model : ''}`"
+              :value="item.device_no"
+            />
+          </el-select>
           <el-button size="small" @click="goHistory">历史会话</el-button>
           <el-button size="small" type="primary" plain @click="startNewSession">新会话</el-button>
         </div>
@@ -98,9 +149,17 @@ onBeforeUnmount(() => {
       </el-alert>
     </div>
 
-    <MessageList @open-citation="openCitation" @retry="onRetry" />
-
-    <ChatInput />
+    <div class="chat-view__body">
+      <div class="chat-view__conversation">
+        <MessageList @open-citation="openCitation" @retry="onRetry" />
+        <ChatInput />
+      </div>
+      <DevicePanel
+        v-if="isCustomer"
+        :device-no="chatStore.deviceNo"
+        :last-question="lastQuestion"
+      />
+    </div>
 
     <SourceDrawer v-model="drawerVisible" :citation="activeCitation" />
   </div>
@@ -113,6 +172,23 @@ onBeforeUnmount(() => {
   flex-direction: column;
   min-height: 0;
   background: var(--surface-1);
+}
+
+.chat-view__body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.chat-view__conversation {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.chat-view__device {
+  width: 210px;
 }
 
 .chat-view__bar {
