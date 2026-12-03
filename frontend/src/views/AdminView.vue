@@ -417,6 +417,10 @@ function onChunkPage(target: number): void {
 onMounted(() => {
   void refreshHealth()
   void refreshDocuments()
+  void refreshUsers()
+  if (auth.systemRole !== 'oem') {
+    void refreshDevices()
+  }
 })
 // 关键：离开页面必须停掉轮询，否则会一直打后端
 onBeforeUnmount(stopPolling)
@@ -570,7 +574,9 @@ onBeforeUnmount(stopPolling)
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="created_at" label="创建时间" min-width="180" />
+            <el-table-column label="创建时间" min-width="180">
+              <template #default="{ row }">{{ row.created_at ? formatTime(row.created_at) : '—' }}</template>
+            </el-table-column>
             <el-table-column label="操作" width="110">
               <template #default="{ row }">
                 <el-button
@@ -620,7 +626,9 @@ onBeforeUnmount(stopPolling)
               </template>
             </el-table-column>
             <el-table-column prop="fault_count" label="记录数" width="90" />
-            <el-table-column prop="last_fault_at" label="最近一条" min-width="170" />
+            <el-table-column label="最近一条" min-width="170">
+              <template #default="{ row }">{{ row.last_fault_at ? formatTime(row.last_fault_at) : '—' }}</template>
+            </el-table-column>
           </el-table>
         </div>
       </section>
