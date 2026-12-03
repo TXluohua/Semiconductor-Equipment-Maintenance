@@ -37,6 +37,7 @@ import {
 } from '@/api/admin'
 import PackagePanel from '@/components/admin/PackagePanel.vue'
 import { formatTime, humanizeError, isApiError, type ApiError } from '@/api/http'
+import { createDevice, listDevices, type DeviceItem } from '@/api/devices'
 import { useAuthStore } from '@/stores/auth'
 import { useRouter } from 'vue-router'
 
@@ -135,6 +136,46 @@ async function toggleUser(row: AdminUser): Promise<void> {
   try {
     await patchUser(row.user_id, { enabled: !row.enabled })
     await refreshUsers()
+  } catch (error) {
+    ElMessage.error(humanizeError(error))
+  }
+}
+
+// -------------------------------------------------------------------- 设备台账
+
+const DEVICE_STATUS: Record<string, string> = { active: '在役', repair: '返厂中', retired: '已退役' }
+
+const devices = ref<DeviceItem[]>([])
+const devicesLoading = ref(false)
+const deviceForm = reactive({ device_no: '', model: '', site: '' })
+
+async function refreshDevices(): Promise<void> {
+  devicesLoading.value = true
+  try {
+    devices.value = (await listDevices()).items
+  } catch (error) {
+    ElMessage.error(humanizeError(error))
+  } finally {
+    devicesLoading.value = false
+  }
+}
+
+async function submitDevice(): Promise<void> {
+  if (!deviceForm.device_no.trim()) {
+    ElMessage.warning('设备编号必填')
+    return
+  }
+  try {
+    await createDevice({
+      device_no: deviceForm.device_no.trim(),
+      model: deviceForm.model.trim(),
+      site: deviceForm.site.trim(),
+    })
+    ElMessage.success(`已建设备 ${deviceForm.device_no}`)
+    deviceForm.device_no = ''
+    deviceForm.model = ''
+    deviceForm.site = ''
+    await refreshDevices()
   } catch (error) {
     ElMessage.error(humanizeError(error))
   }
@@ -543,6 +584,43 @@ onBeforeUnmount(stopPolling)
                 </el-button>
               </template>
             </el-table-column>
+          </el-table>
+        </div>
+      </section>
+
+      <!-- ------------------------------------------------------------ 设备 -->
+      <section v-if="auth.systemRole !== 'oem'" class="panel">
+        <div class="panel__head">
+          <div class="panel__head-text">
+            <h2 class="panel__title">设备台账</h2>
+            <p class="panel__desc">
+              子公司购入设备时在这里编号；工程师提问前必须选设备，故障记录与返厂都挂在这个编号上。
+            </p>
+          </div>
+          <el-button size="small" :loading="devicesLoading" @click="refreshDevices">刷新</el-button>
+        </div>
+
+        <div class="panel__body">
+          <div class="row row--user-create">
+            <el-input v-model="deviceForm.device_no" size="small" placeholder="设备编号，如 ETCH-001" class="row__field" />
+            <el-input v-model="deviceForm.model" size="small" placeholder="型号，如 Etcher-A" class="row__field" />
+            <el-input v-model="deviceForm.site" size="small" placeholder="现场/产线" class="row__field" />
+            <el-button size="small" type="primary" @click="submitDevice">新增设备</el-button>
+          </div>
+
+          <el-table :data="devices" size="small" class="users-table">
+            <el-table-column prop="device_no" label="设备编号" min-width="130" />
+            <el-table-column prop="model" label="型号" min-width="120" />
+            <el-table-column prop="site" label="现场" min-width="120" />
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" effect="plain" :type="row.status === 'repair' ? 'warning' : 'success'">
+                  {{ DEVICE_STATUS[row.status as string] ?? row.status }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="fault_count" label="记录数" width="90" />
+            <el-table-column prop="last_fault_at" label="最近一条" min-width="170" />
           </el-table>
         </div>
       </section>
