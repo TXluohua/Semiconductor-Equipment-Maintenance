@@ -111,7 +111,7 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
-        description="半导体设备维护知识库智能问答系统 —— 后端接口",
+        description="半导体设备智能运维知识服务平台 —— 后端接口",
         lifespan=lifespan,
         docs_url=settings.docs_url,
         redoc_url=None,

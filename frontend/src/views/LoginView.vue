@@ -42,7 +42,7 @@ async function submit(): Promise<void> {
 <template>
   <div class="login">
     <div class="login__card">
-      <h1 class="login__title">半导体设备维护知识库</h1>
+      <h1 class="login__title">半导体设备智能运维知识服务平台</h1>
       <p class="login__desc">请使用管理员分配的账号登录</p>
 
       <el-form @submit.prevent="submit">

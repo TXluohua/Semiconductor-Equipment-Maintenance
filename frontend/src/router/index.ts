@@ -105,7 +105,7 @@ router.beforeEach(async (to) => {
 
 router.afterEach((to) => {
   const title = (to.meta.title as string | undefined) ?? ''
-  document.title = title ? `${title} · 半导体设备维护知识库` : '半导体设备维护知识库智能问答系统'
+  document.title = title ? `${title} · 半导体设备智能运维知识服务平台` : '半导体设备智能运维知识服务平台'
 })
 
 export default router

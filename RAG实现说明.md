@@ -1,6 +1,6 @@
 # RAG 链路实现说明（乙侧交付）
 
-> **项目**：半导体设备维护知识库智能问答系统
+> **项目**：半导体设备智能运维知识服务平台
 > **范围**：`backend/rag/*`、`backend/agents/nodes/{retrieval,generation}.py`、`backend/agents/prompts/*`、
 > `backend/tools/kb_tools.py`、`backend/config/glossary.yaml`、`scripts/{ingest,build_index,inspect_chunks,eval}.py`、
 > `data/raw`、`data/eval`、`tests/test_rag/*`、`tests/test_agents/test_verify.py`

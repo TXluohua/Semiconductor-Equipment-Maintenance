@@ -121,7 +121,7 @@ onMounted(() => void checkHealth())
           </svg>
         </span>
         <span class="app__brand-text">
-          <span class="app__title">半导体设备维护知识库</span>
+          <span class="app__title">半导体设备智能运维知识服务平台</span>
           <span class="app__subtitle">智能问答与溯源系统</span>
         </span>
       </div>

@@ -2,7 +2,7 @@
   "name": "smka-frontend",
   "private": true,
   "version": "0.1.0",
-  "description": "半导体设备维护知识库智能问答系统 —— 前端（Vue3 + Vite）",
+  "description": "半导体设备智能运维知识服务平台 —— 前端（Vue3 + Vite）",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     )
 
     # ---------------------------------------------------------------- 应用
-    app_name: str = "半导体设备维护知识库智能问答系统"
+    app_name: str = "半导体设备智能运维知识服务平台"
     app_version: str = "0.1.0"
     debug: bool = True
     #: 日志级别（NFR-03）。**与 debug 解耦**：debug 只控制 Swagger 是否开放，
